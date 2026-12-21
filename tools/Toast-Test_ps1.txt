@@ -1,0 +1,232 @@
+﻿# =====================================================================
+#  气泡通知验证器（Toast-Test.ps1）
+#
+#  用途：验证「长方形透明虚空」是否已修好。
+#
+#  背景：通知窗里那个 60x60 的 PictureBox 默认是【透明】背景，靠"把父
+#  容器背景画一遍"来填满图标四周的透明区。无边框 + TopMost +
+#  SWP_NOACTIVATE 的窗体在 DWM 合成下这条路径经常失效，于是那 60x60
+#  就真的透明了、透出桌面 —— 就是用户看到的窗体中间一块长方形空洞。
+#
+#  本脚本内联了一份与 PPTXTray.ps1 完全一致的 Show-Toast，并加了一个
+#  -Legacy 开关，可以在【同一台机器上】A/B 对比：
+#
+#     Toast-Test.bat          用修复后的版本（应该没有空洞）
+#     Toast-Test.bat old      还原旧的透明背景（应该能复现空洞）
+#
+#  两种都各截一张图，比一下左侧图标区域就知道了。
+#
+#  通知会钉在屏幕上 45 秒不消失，方便从容截图。
+# =====================================================================
+param([string]$Mode = 'new', [switch]$NoDpi, [switch]$Library)
+
+$ErrorActionPreference = 'Stop'
+
+# ---------- 与 PPTXTray.ps1 一致的 DPI 支持 ----------
+# -NoDpi 时完全不做 DPI 感知，几何一律用逻辑坐标。
+# 这只给自动化验证用：Toast-VMTest.ps1 要在同一套坐标里截图对比，
+# 而 PMv2 感知下 Screen.Bounds 给的是物理像素、CopyFromScreen 收的是逻辑
+# 像素，两套坐标系混用会算出越界坐标（实测 1802x2088 vs 1024x768），
+# 截出来的全是黑，差异恒为 0，反而误判成 bug。
+$script:DpiScale = 1.0
+if (-not $NoDpi) {
+    try {
+        if (-not ('ToastTest.Dpi' -as [type])) {
+            Add-Type -Namespace 'ToastTest' -Name 'Dpi' -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+'@ -ErrorAction Stop
+        }
+        if (-not [ToastTest.Dpi]::SetProcessDpiAwarenessContext([IntPtr](-4))) {
+            [void][ToastTest.Dpi]::SetProcessDPIAware()
+        }
+    } catch {
+        try { [void][ToastTest.Dpi]::SetProcessDPIAware() } catch { }
+    }
+    try {
+        $g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
+        $script:DpiScale = [double]$g.DpiX / 96.0
+        $g.Dispose()
+    } catch { }
+    if ($script:DpiScale -le 0 -or $script:DpiScale -gt 8) { $script:DpiScale = 1.0 }
+}
+
+function Get-Dpi {
+    param([double]$Value)
+    return [int][Math]::Round($Value * $script:DpiScale)
+}
+
+foreach ($a in @('System.Drawing','System.Windows.Forms')) {
+    try { Add-Type -AssemblyName $a -ErrorAction Stop } catch { }
+}
+
+# ---------- 与 PPTXTray.ps1 一致的托盘图标位图 ----------
+function New-TrayIconBitmap {
+    param([bool]$HasMedia, [int]$Size = 64)
+    if ($Size -lt 16) { $Size = 16 }
+    $k = $Size / 64.0
+    $size = $Size
+    $bmp = New-Object System.Drawing.Bitmap($size, $size)
+    $bmp.SetResolution(96, 96)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.Clear([System.Drawing.Color]::Transparent)
+
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $size, $size)
+    $gb = New-Object System.Drawing.Drawing2D.LinearGradientBrush($rect,
+        [System.Drawing.Color]::FromArgb(0, 132, 255),
+        [System.Drawing.Color]::FromArgb(0, 230, 255), 45)
+    $g.FillEllipse($gb, [int](1 * $k), [int](1 * $k), [int](62 * $k), [int](62 * $k))
+    $gb.Dispose()
+
+    $inner = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(16, 20, 28))
+    $g.FillEllipse($inner, [int](8 * $k), [int](8 * $k), [int](48 * $k), [int](48 * $k))
+    $inner.Dispose()
+
+    $tri = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $tri.AddPolygon(@(
+        (New-Object System.Drawing.Point([int](26 * $k), [int](20 * $k))),
+        (New-Object System.Drawing.Point([int](46 * $k), [int](32 * $k))),
+        (New-Object System.Drawing.Point([int](26 * $k), [int](44 * $k)))
+    ))
+    $tb = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+        (New-Object System.Drawing.Rectangle([int](24 * $k), [int](18 * $k), [int](24 * $k), [int](28 * $k))),
+        [System.Drawing.Color]::FromArgb(140, 255, 240),
+        [System.Drawing.Color]::FromArgb(0, 200, 255), 90)
+    $g.FillPath($tb, $tri)
+    $tb.Dispose()
+    $tri.Dispose()
+
+    $penW = [Math]::Max(1.0, 3.0 * $k)
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(170, 0, 235, 255), [float]$penW)
+    $g.DrawArc($pen, [int](6 * $k), [int](6 * $k), [int](52 * $k), [int](52 * $k), 200, 140)
+    $pen.Dispose()
+
+    if ($HasMedia) {
+        $dot = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 96, 60))
+        $g.FillEllipse($dot, [int](40 * $k), [int](7 * $k), [int](17 * $k), [int](17 * $k))
+        $dot.Dispose()
+        $ringW = [Math]::Max(1.0, 2.0 * $k)
+        $ring = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 255, 255), [float]$ringW)
+        $g.DrawEllipse($ring, [int](40 * $k), [int](7 * $k), [int](17 * $k), [int](17 * $k))
+        $ring.Dispose()
+    }
+
+    $g.Dispose()
+    return $bmp
+}
+
+# ---------- 内联的 Show-Toast（与 PPTXTray.ps1 同步）----------
+# -Legacy 时跳过三处 BackColor 修复，用来复现旧bug 做对照
+function Show-ToastTest {
+    param([string]$Title, [string]$Text, [int]$Ms = 45000, [switch]$NonModal)
+
+    $legacy = ($Mode -eq 'old')
+
+    $W = Get-Dpi 372
+    $H = Get-Dpi 104
+    $t = New-Object System.Windows.Forms.Form
+    $t.FormBorderStyle = 'None'
+    $t.StartPosition = 'Manual'
+    $t.ShowInTaskbar = $false
+    $t.TopMost = $true
+    $t.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+    $t.BackColor = [System.Drawing.Color]::FromArgb(255, 255, 255)
+    # ⚠ DoubleBuffered 是 Control 的 protected 属性，PowerShell 直接赋值会抛
+    #   PropertyAssignmentException，必须走反射。
+    if (-not $legacy) {
+        try {
+            $dbProp = [System.Windows.Forms.Control].GetProperty(
+                'DoubleBuffered',
+                ([System.Reflection.BindingFlags]::Instance -bor [System.Reflection.BindingFlags]::NonPublic))
+            if ($dbProp -and $dbProp.CanWrite) { [void]$dbProp.SetValue($t, $true, $null) }
+        } catch { }
+    }
+
+    $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $t.Location = New-Object System.Drawing.Point(
+        ($wa.Right - $W - (Get-Dpi 16)),
+        ($wa.Bottom - $H - (Get-Dpi 16)))
+    $t.ClientSize = New-Object System.Drawing.Size($W, $H)
+
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Dock = 'Top'; $bar.Height = (Get-Dpi 3)
+    $bar.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
+
+    $btnX = New-Object System.Windows.Forms.Button
+    $btnX.Text = [string][char]0x00D7
+    $btnX.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $btnX.ForeColor = [System.Drawing.Color]::FromArgb(126, 136, 152)
+    $btnX.BackColor = [System.Drawing.Color]::FromArgb(255, 255, 255)
+    $btnX.FlatStyle = 'Flat'
+    $btnX.FlatAppearance.BorderSize = 0
+    $btnX.Location = New-Object System.Drawing.Point((Get-Dpi 336), (Get-Dpi 8))
+    $btnX.Size = New-Object System.Drawing.Size((Get-Dpi 26), (Get-Dpi 24))
+    $btnX.Cursor = 'Hand'
+    $btnX.TabStop = $false
+    $btnX.add_Click({ try { $t.Close() } catch { } })
+
+    $pbSize = Get-Dpi 60
+    $pb = New-Object System.Windows.Forms.PictureBox
+    $pb.Location = New-Object System.Drawing.Point((Get-Dpi 14), (Get-Dpi 20))
+    $pb.Size = New-Object System.Drawing.Size($pbSize, $pbSize)
+    $pb.SizeMode = 'Zoom'
+    # ★ 核心差异点：修复后给白色不透明底色；-Legacy 保持默认透明
+    if (-not $legacy) { $pb.BackColor = [System.Drawing.Color]::FromArgb(255, 255, 255) }
+    $tb = New-TrayIconBitmap $true $pbSize
+    $pb.Image = $tb
+
+    $l1 = New-Object System.Windows.Forms.Label
+    $l1.Text = $Title
+    $l1.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
+    $l1.ForeColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
+    $l1.Location = New-Object System.Drawing.Point((Get-Dpi 86), (Get-Dpi 18))
+    $l1.Size = New-Object System.Drawing.Size((Get-Dpi 244), (Get-Dpi 22))
+    if (-not $legacy) { $l1.BackColor = [System.Drawing.Color]::FromArgb(255, 255, 255) }
+
+    $l2 = New-Object System.Windows.Forms.Label
+    $l2.Text = $Text
+    $l2.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $l2.ForeColor = [System.Drawing.Color]::FromArgb(74, 84, 100)
+    $l2.Location = New-Object System.Drawing.Point((Get-Dpi 86), (Get-Dpi 44))
+    $l2.Size = New-Object System.Drawing.Size((Get-Dpi 246), (Get-Dpi 44))
+    if (-not $legacy) { $l2.BackColor = [System.Drawing.Color]::FromArgb(255, 255, 255) }
+
+    [void]$t.Controls.Add($bar)
+    [void]$t.Controls.Add($btnX)
+    [void]$t.Controls.Add($pb)
+    [void]$t.Controls.Add($l1)
+    [void]$t.Controls.Add($l2)
+
+    $t.add_FormClosed({ try { if ($tb) { $tb.Dispose() } } catch { } })
+    # -NonModal：Show() 立即返回，调用方自己控制关闭时机。
+    # 自动化验证必须走这条 —— ShowDialog() 会阻塞调用线程，
+    # 调用方就没机会在同一进程里截图了。
+    # （子进程方式在 VMware 里也不稳：进程活着、无报错，窗体却不显示。）
+    if ($NonModal) {
+        [void]$t.Show()
+        return $t
+    }
+    [void]$t.ShowDialog()
+    try { $t.Dispose() } catch { }
+    return $t
+}
+
+# ---------- 跑起来 ----------
+if (-not ('ToastTest.Win32' -as [type])) {
+    Add-Type -Namespace 'ToastTest' -Name 'Win32' -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+'@ -ErrorAction SilentlyContinue
+}
+
+$tag = if ($Mode -eq 'old') { '旧版（含Bug）' } else { '新版（已修复）' }
+$title = '气泡验证 ' + $tag
+$body  = ('DPI 缩放 ' + $script:DpiScale.ToString('0.##') + '；请看左侧 60x60 图标区域' + "`r`n" +
+          '是否有一块长方形透明空洞透出桌面。45 秒后自动关闭。')
+
+# -Library：只定义函数、不自动弹窗。给 Toast-VMTest.ps1 dot-source 用。
+if (-not $Library) {
+    [void](Show-ToastTest $title $body 45000)
+}

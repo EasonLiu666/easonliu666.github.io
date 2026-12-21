@@ -1,0 +1,43 @@
+# easonliu666.github.io —— Windows 工具下载站（GitHub Pages 镜像）
+
+`https://easonliu666.github.io/tools/` —— 与 WorkBuddy 应用（`https://pptx-video-extractor.app.workbuddy.host/?sharecode=JFA7DF6NF6`）**布局 100% 一致**的下载站镜像。
+
+## 内容
+
+三个 bundle：PPTX 视频提取器 / Guard_Light / ScreenLight。30 个文件，1.1 MB。
+
+## 维护方式（重要）
+
+**不要手动改 `tools/` 里的文件**——它是自动生成的镜像。
+
+源：`/Users/eason/WorkBuddy/2026-09-30-21-29-18/build_share.py`
+源目录：`2026-09-25-11-13-25/PPTXVideoExtractor`、`2026-09-12-18-14-24/guard_light`、`2026-09-12-18-14-24/screen_light`
+
+重建（macOS，需 `-S` 绕开 WorkBuddy 的 Python shim）：
+
+```bash
+cd /Users/eason/WorkBuddy/2026-09-30-21-29-18
+/Users/eason/.workbuddy/binaries/python/versions/3.13.12/bin/python3 -S build_share.py
+```
+
+该脚本一次生成两处：
+- WorkBuddy 应用：`pptx-extractor-share/`（由「上传」自动化发布）
+- 本仓库：`tools/`（本目录）
+
+`tools/index.html` 与 WorkBuddy 版唯一差异：非 `workbuddy.host` 域时跳过云端下载统计（避免跨域 CORS 报错），下载功能完全一致。
+
+## 发布到 GitHub Pages
+
+本环境 GitHub 被墙（github.com / api.github.com 均不可达），推送需在有网络的机器上执行：
+
+```bash
+cd /Users/eason/WorkBuddy/easonliu666.github.io
+git add -A
+git commit -m "tools: sync download site"
+git remote add origin https://github.com/easonliu666/easonliu666.github.io.git  # 首次
+git push -u origin main
+```
+
+仓库设置 → Pages → Source 选 `main` / root，访问 `https://easonliu666.github.io/tools/`。
+
+`tools/.nojekyll` 已生成，禁用 Jekyll 处理。

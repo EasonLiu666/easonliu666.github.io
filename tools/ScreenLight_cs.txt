@@ -1,0 +1,1023 @@
+// ============================================================================
+//  ScreenLight v1.2 - 摄像头触发的全屏白光补光板（单文件、零依赖、C# 5 语法）
+//
+//  用途：摄像头被调用时把所有显示器变成白光，用摄像头录东西时补光/干净背景。
+//        启动只显示设置界面（不亮白屏）；点「关闭白屏」后熄灭，
+//        直到摄像头释放后再次被调用才重新亮起。
+//
+//  运行：ScreenLight.exe（Win10/11 自带 .NET Framework 4.x，无需安装）
+//  启动：手动双击，**不写开机自启**。
+//
+//  操作：
+//    设置界面        亮度 / 色温 / 检测间隔 / EasiCamera 开关 / 开关检测 / 立即点亮
+//    白屏右上角按钮   关闭白屏（抑制到摄像头下一轮调用）
+//    Esc / 右键       同上
+//    鼠标滚轮         亮度 25%–100%；Ctrl+滚轮 色温
+//    托盘双击         显示/隐藏设置界面；右键菜单含点亮/关闭/退出
+//
+//  配置：HKCU\Software\ScreenLight（Enabled/BlockEasi/Brightness/Warmth/PollMs）
+//
+//  特性：
+//    - 摄像头检测复用 Guard_Light 的注册表方案（含三种 LastUsedTimeStop 例外）
+//    - 覆盖全部显示器（每个屏幕一个全屏置顶窗口），插拔自动重排
+//    - 运行期间阻止显示器休眠（SetThreadExecutionState）
+//    - 图标嵌入 exe，托盘/窗口复用
+// ============================================================================
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace ScreenLight
+{
+    internal static class Native
+    {
+        [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] public static extern uint SetThreadExecutionState(uint flags);
+        public const uint ES_CONTINUOUS = 0x80000000u;
+        public const uint ES_DISPLAY_REQUIRED = 0x00000002u;
+        public const uint ES_SYSTEM_REQUIRED = 0x00000001u;
+    }
+
+    internal static class Ui
+    {
+        public static float K = 1f;
+        public static void Detect()
+        {
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                    K = Math.Max(1f, g.DpiX / 96f);
+            }
+            catch { K = 1f; }
+        }
+        public static int S(int v) { return (int)Math.Round(v * K); }
+    }
+
+    // ------------------------------------------------------------------ 摄像头检测
+    // 从 Guard_Light 移植：读 CapabilityAccessManager\ConsentStore\webcam，
+    // 覆盖 REG_QWORD / REG_DWORD / REG_BINARY，以及 Stop=0 / Stop=-1 / Start>Stop 三种情况。
+    internal static class CameraProbe
+    {
+        private const string SUB =
+            @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
+
+        public static List<string> ActiveApps()
+        {
+            List<string> list = new List<string>();
+            RegistryKey[] roots = new RegistryKey[] { Registry.CurrentUser, Registry.LocalMachine };
+            foreach (RegistryKey root in roots)
+            {
+                RegistryKey key = null;
+                try { key = root.OpenSubKey(SUB); } catch { }
+                if (key == null) continue;
+                try
+                {
+                    string[] names = key.GetSubKeyNames();
+                    foreach (string name in names)
+                    {
+                        RegistryKey child = null;
+                        try { child = key.OpenSubKey(name); } catch { }
+                        if (child == null) continue;
+                        try
+                        {
+                            if (name == "NonPackaged" || name == "Packaged")
+                            {
+                                string[] apps = child.GetSubKeyNames();
+                                foreach (string app in apps)
+                                {
+                                    RegistryKey ak = null;
+                                    try { ak = child.OpenSubKey(app); } catch { }
+                                    if (ak == null) continue;
+                                    try { if (InUse(ak) && !list.Contains(app)) list.Add(app); }
+                                    finally { ak.Close(); }
+                                }
+                            }
+                            else
+                            {
+                                if (InUse(child) && !list.Contains(name)) list.Add(name);
+                            }
+                        }
+                        finally { child.Close(); }
+                    }
+                }
+                finally { key.Close(); }
+            }
+            return list;
+        }
+
+        private static bool InUse(RegistryKey k)
+        {
+            object sv = null, tv = null;
+            try { sv = k.GetValue("LastUsedTimeStart"); } catch { }
+            try { tv = k.GetValue("LastUsedTimeStop"); } catch { }
+            if (tv == null) return false;
+            long stop = ToLong(tv);
+            long start = ToLong(sv);
+            // 关键：Start=0 表示"从未使用"，即便 Stop=0 也不能算在用。
+            // 原顺序先判 IsZero(Stop) 会把这些初始化记录误判成"一直调用中"。
+            if (start <= 0) return false;
+            if (IsZero(tv)) return true;
+            if (stop < 0) return true;
+            return start > stop;
+        }
+
+        private static long ToLong(object v)
+        {
+            if (v == null) return 0L;
+            try
+            {
+                if (v is byte[])
+                {
+                    byte[] b = (byte[])v;
+                    if (b.Length >= 8) return BitConverter.ToInt64(b, 0);
+                    if (b.Length >= 4) return (long)BitConverter.ToUInt32(b, 0);
+                    long n = 0L;
+                    for (int i = 0; i < b.Length && i < 8; i++) n |= ((long)b[i]) << (8 * i);
+                    return n;
+                }
+                return Convert.ToInt64(v);
+            }
+            catch { return 0L; }
+        }
+
+        private static bool IsZero(object v)
+        {
+            if (v == null) return false;
+            try
+            {
+                if (v is byte[])
+                {
+                    byte[] b = (byte[])v;
+                    if (b.Length == 0) return false;
+                    for (int i = 0; i < b.Length; i++) if (b[i] != 0) return false;
+                    return true;
+                }
+                return Convert.ToInt64(v) == 0L;
+            }
+            catch { return false; }
+        }
+
+        public static string Friendly(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.Replace('#', '\\');
+            int i = s.LastIndexOf('\\');
+            string name = i >= 0 ? s.Substring(i + 1) : s;
+            string k = name.Trim().ToLowerInvariant();
+            if (k == "media_capture.exe" || k == "camera.exe" || k == "windowscamera.exe"
+                || k == "microsoft.camera.exe" || k == "microsoft.windowscamera_8wekyb3d8bbwe")
+                return "相机（系统）";
+            if (k == "teams.exe" || k == "ms-teams.exe" || k == "msteams.exe") return "Teams";
+            if (k == "zoom.exe" || k == "zoomit.exe") return "Zoom";
+            if (k == "wechat.exe" || k == "weixin.exe") return "微信";
+            if (k == "qq.exe") return "QQ";
+            if (k == "chrome.exe") return "Chrome";
+            if (k == "msedge.exe") return "Edge";
+            if (k == "obs64.exe" || k == "obs32.exe") return "OBS";
+            if (k.EndsWith(".exe")) return name.Substring(0, name.Length - 4);
+            return name;
+        }
+
+        public static bool IsEasi(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            return raw.ToLowerInvariant().IndexOf("easicamera") >= 0;
+        }
+
+        public static string Join(List<string> apps)
+        {
+            List<string> names = new List<string>();
+            foreach (string a in apps)
+            {
+                string n = Friendly(a);
+                if (!names.Contains(n)) names.Add(n);
+            }
+            return string.Join("、", names.ToArray());
+        }
+    }
+
+    // ------------------------------------------------------------------ 配置（注册表）
+    internal sealed class Settings
+    {
+        private const string KEY = @"Software\ScreenLight";
+        public bool Enabled = true;
+        public bool BlockEasi = false;       // 勾选后 EasiCamera 调摄像头不触发白屏
+        public int Brightness = 100;     // 25..100
+        public int Warmth = 0;           // -100..100
+        public int PollMs = 1200;        // 300..10000
+
+        public void Clamp()
+        {
+            Brightness = Math.Max(25, Math.Min(100, Brightness));
+            Warmth = Math.Max(-100, Math.Min(100, Warmth));
+            PollMs = Math.Max(300, Math.Min(10000, PollMs));
+        }
+
+        public Color GetColor()
+        {
+            Clamp();
+            double b = Brightness / 100.0;
+            double w = Warmth / 100.0;
+            double r = 255, g = 255, bl = 255;
+            if (w > 0) { g -= 20 * w; bl -= 78 * w; }
+            else if (w < 0) { double c = -w; r -= 72 * c; g -= 22 * c; }
+            int R = (int)Math.Round(Math.Max(0, Math.Min(255, r * b)));
+            int G = (int)Math.Round(Math.Max(0, Math.Min(255, g * b)));
+            int B = (int)Math.Round(Math.Max(0, Math.Min(255, bl * b)));
+            return Color.FromArgb(R, G, B);
+        }
+
+        public string Describe()
+        {
+            string warmth;
+            if (Warmth > 5) warmth = "偏暖(+" + Warmth + ")";
+            else if (Warmth < -5) warmth = "偏冷(" + Warmth + ")";
+            else warmth = "标准";
+            return "亮度 " + Brightness + "% · 色温 " + warmth;
+        }
+
+        public static Settings Load()
+        {
+            Settings s = new Settings();
+            try
+            {
+                RegistryKey k = Registry.CurrentUser.OpenSubKey(KEY, false);
+                if (k == null) return s;
+                s.Enabled = Get(k, "Enabled", 1) != 0;
+                s.BlockEasi = Get(k, "BlockEasi", 0) != 0;
+                s.Brightness = Get(k, "Brightness", s.Brightness);
+                s.Warmth = Get(k, "Warmth", s.Warmth);
+                s.PollMs = Get(k, "PollMs", s.PollMs);
+                k.Close();
+            }
+            catch { }
+            s.Clamp();
+            return s;
+        }
+
+        public void Save()
+        {
+            try
+            {
+                Clamp();
+                RegistryKey k = Registry.CurrentUser.CreateSubKey(KEY);
+                if (k == null) return;
+                k.SetValue("Enabled", Enabled ? 1 : 0);
+                k.SetValue("BlockEasi", BlockEasi ? 1 : 0);
+                k.SetValue("Brightness", Brightness);
+                k.SetValue("Warmth", Warmth);
+                k.SetValue("PollMs", PollMs);
+                k.Close();
+            }
+            catch { }
+        }
+
+        private static int Get(RegistryKey k, string name, int def)
+        {
+            try { object v = k.GetValue(name); if (v != null) return Convert.ToInt32(v); }
+            catch { }
+            return def;
+        }
+    }
+
+    // ------------------------------------------------------------------ 图标（嵌入资源）
+    internal static class AppIcon
+    {
+        public static Icon Get()
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                foreach (string n in asm.GetManifestResourceNames())
+                {
+                    if (n.IndexOf(".ico", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        using (Stream s = asm.GetManifestResourceStream(n))
+                        {
+                            if (s != null) return new Icon(s);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return SystemIcons.Application;
+        }
+    }
+
+    // ------------------------------------------------------------------ 白屏窗口（每屏一个）
+    internal sealed class LightForm : Form
+    {
+        private readonly LightApp _app;
+        private readonly int _screenIndex;
+        private readonly bool _hasHud;
+        private readonly bool _hasClose;
+        private Panel _hud;
+        private Label _hudLabel;
+        private Timer _hudTimer;
+        private Button _btnClose;
+
+        public bool HasHud { get { return _hasHud; } }
+
+        public LightForm(LightApp app, int screenIndex, bool withHud, bool withClose)
+        {
+            _app = app;
+            _screenIndex = screenIndex;
+            _hasHud = withHud;
+            _hasClose = withClose;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            KeyPreview = true;
+            BackColor = _app.Settings.GetColor();
+            Text = "ScreenLight 白屏";
+            try { Icon = AppIcon.Get(); } catch { }
+            ApplyBounds();
+            if (_hasClose) BuildCloseButton();
+            FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                if (_app.IsExiting) return;
+                e.Cancel = true;
+                try { BeginInvoke((MethodInvoker)delegate { _app.CloseWhite(); }); }
+                catch { _app.CloseWhite(); }
+            };
+        }
+
+        private Screen ScreenFor()
+        {
+            Screen[] all = Screen.AllScreens;
+            if (_screenIndex >= 0 && _screenIndex < all.Length) return all[_screenIndex];
+            return Screen.PrimaryScreen;
+        }
+
+        public void ApplyBounds()
+        {
+            try
+            {
+                Screen s = ScreenFor();
+                Location = s.Bounds.Location;
+                Size = s.Bounds.Size;
+            }
+            catch { }
+            PlaceCloseButton();
+        }
+
+        public void ApplyColor() { BackColor = _app.Settings.GetColor(); }
+
+        private void BuildCloseButton()
+        {
+            _btnClose = new Button();
+            _btnClose.Text = "关闭白屏";
+            _btnClose.FlatStyle = FlatStyle.Flat;
+            _btnClose.FlatAppearance.BorderColor = Color.FromArgb(150, 150, 150);
+            _btnClose.BackColor = Color.FromArgb(245, 245, 245);
+            _btnClose.ForeColor = Color.FromArgb(40, 40, 40);
+            _btnClose.Font = new Font("Microsoft YaHei UI", 9F);
+            _btnClose.Size = new Size(Ui.S(100), Ui.S(34));
+            _btnClose.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnClose.Click += delegate { _app.CloseWhite(); };
+            Controls.Add(_btnClose);
+            PlaceCloseButton();
+        }
+
+        private void PlaceCloseButton()
+        {
+            if (_btnClose == null) return;
+            try
+            {
+                _btnClose.Location = new Point(ClientSize.Width - _btnClose.Width - Ui.S(16), Ui.S(16));
+                _btnClose.BringToFront();
+            }
+            catch { }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            try { Activate(); } catch { }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) { _app.CloseWhite(); return; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            int dir = e.Delta > 0 ? 1 : -1;
+            bool ctrl = (ModifierKeys & Keys.Control) == Keys.Control;
+            if (ctrl) _app.Adjust(0, dir * 10);
+            else _app.Adjust(dir * 5, 0);
+            base.OnMouseWheel(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right) { _app.CloseWhite(); return; }
+            base.OnMouseUp(e);
+        }
+
+        public void ShowHud(string text)
+        {
+            if (!_hasHud) return;
+            try
+            {
+                if (_hud == null)
+                {
+                    _hud = new Panel();
+                    _hud.BackColor = Color.FromArgb(38, 38, 38);
+                    _hudLabel = new Label();
+                    _hudLabel.AutoSize = false;
+                    _hudLabel.ForeColor = Color.White;
+                    _hudLabel.TextAlign = ContentAlignment.MiddleCenter;
+                    _hudLabel.Font = new Font("Microsoft YaHei UI", 10.5F);
+                    _hud.Controls.Add(_hudLabel);
+                    Controls.Add(_hud);
+                    _hudTimer = new Timer();
+                    _hudTimer.Interval = 2200;
+                    _hudTimer.Tick += delegate
+                    {
+                        _hudTimer.Stop();
+                        if (_hud != null) _hud.Visible = false;
+                    };
+                }
+                _hudLabel.Text = text;
+                Size ts = TextRenderer.MeasureText(text, _hudLabel.Font);
+                _hudLabel.Size = new Size(ts.Width + Ui.S(4), ts.Height + Ui.S(4));
+                _hud.Size = new Size(Math.Max(Ui.S(200), ts.Width + Ui.S(40)), Ui.S(46));
+                _hudLabel.Location = new Point((_hud.Width - _hudLabel.Width) / 2,
+                                               (_hud.Height - _hudLabel.Height) / 2);
+                _hud.Location = new Point((ClientSize.Width - _hud.Width) / 2,
+                                          ClientSize.Height - _hud.Height - Ui.S(56));
+                _hud.BringToFront();
+                if (_btnClose != null) _btnClose.BringToFront();
+                _hud.Visible = true;
+                _hudTimer.Stop();
+                _hudTimer.Start();
+            }
+            catch { }
+        }
+    }
+
+    // ------------------------------------------------------------------ 设置界面
+    internal sealed class SettingsForm : Form
+    {
+        private readonly LightApp _app;
+        private CheckBox _cbEnabled;
+        private CheckBox _cbEasi;
+        private NumericUpDown _nudBrightness;
+        private NumericUpDown _nudWarmth;
+        private NumericUpDown _nudPoll;
+        private Panel _swatch;
+        private Label _lbStatus;
+        private Label _lbCam;
+        private ListBox _log;
+        private bool _syncing;
+
+        public SettingsForm(LightApp app)
+        {
+            _app = app;
+            Text = "ScreenLight v1.2 · 摄像头触发白屏补光";
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = true;
+            ShowInTaskbar = true;
+            ClientSize = new Size(Ui.S(460), Ui.S(430));
+            Font = new Font("Microsoft YaHei UI", 9F);
+            try { Icon = AppIcon.Get(); } catch { }
+
+            // 顶部说明
+            Label lbTitle = NewLabel("摄像头被调用时，所有显示器变白光；关掉后等摄像头再次调用才重亮。", 14, 12, 432);
+            lbTitle.ForeColor = Color.FromArgb(90, 90, 90);
+            Controls.Add(lbTitle);
+
+            // ---- 检测 ----
+            GroupBox gb = new GroupBox();
+            gb.Text = " 检测 ";
+            gb.Location = new Point(Ui.S(12), Ui.S(36));
+            gb.Size = new Size(Ui.S(436), Ui.S(78));
+            Controls.Add(gb);
+
+            _cbEnabled = new CheckBox();
+            _cbEnabled.Text = "启用摄像头检测";
+            _cbEnabled.AutoSize = true;
+            _cbEnabled.Location = new Point(Ui.S(14), Ui.S(24));
+            _cbEnabled.CheckedChanged += delegate
+            {
+                if (_syncing) return;
+                _app.SetEnabled(_cbEnabled.Checked);
+            };
+            gb.Controls.Add(_cbEnabled);
+
+            _cbEasi = new CheckBox();
+            _cbEasi.Text = "屏蔽 EasiCamera（勾选后它调用摄像头不亮，其它程序照常）";
+            _cbEasi.AutoSize = true;
+            _cbEasi.Location = new Point(Ui.S(14), Ui.S(50));
+            _cbEasi.CheckedChanged += delegate
+            {
+                if (_syncing) return;
+                _app.SetBlockEasi(_cbEasi.Checked);
+            };
+            gb.Controls.Add(_cbEasi);
+
+            // ---- 白光 ----
+            GroupBox gb2 = new GroupBox();
+            gb2.Text = " 白光 ";
+            gb2.Location = new Point(Ui.S(12), Ui.S(120));
+            gb2.Size = new Size(Ui.S(436), Ui.S(112));
+            Controls.Add(gb2);
+
+            gb2.Controls.Add(NewLabel("亮度", 14, 24, 40));
+            _nudBrightness = new NumericUpDown();
+            _nudBrightness.Minimum = 25; _nudBrightness.Maximum = 100;
+            _nudBrightness.Width = Ui.S(64);
+            _nudBrightness.Location = new Point(Ui.S(58), Ui.S(20));
+            _nudBrightness.ValueChanged += delegate
+            {
+                if (_syncing) return;
+                _app.SetBrightness((int)_nudBrightness.Value);
+            };
+            gb2.Controls.Add(_nudBrightness);
+            gb2.Controls.Add(NewLabel("%", 126, 24, 20));
+
+            gb2.Controls.Add(NewLabel("色温", 160, 24, 40));
+            _nudWarmth = new NumericUpDown();
+            _nudWarmth.Minimum = -100; _nudWarmth.Maximum = 100;
+            _nudWarmth.Width = Ui.S(64);
+            _nudWarmth.Location = new Point(Ui.S(204), Ui.S(20));
+            _nudWarmth.ValueChanged += delegate
+            {
+                if (_syncing) return;
+                _app.SetWarmth((int)_nudWarmth.Value);
+            };
+            gb2.Controls.Add(_nudWarmth);
+            gb2.Controls.Add(NewLabel("-100冷 ~ +100暖", 272, 24, 150));
+
+            _swatch = new Panel();
+            _swatch.Location = new Point(Ui.S(14), Ui.S(56));
+            _swatch.Size = new Size(Ui.S(408), Ui.S(22));
+            _swatch.BorderStyle = BorderStyle.FixedSingle;
+            gb2.Controls.Add(_swatch);
+
+            gb2.Controls.Add(NewLabel("白屏时：滚轮调亮度 · Ctrl+滚轮调色温 · 右上角按钮/Esc 关闭", 14, 84, 410));
+
+            // ---- 状态 + 按钮 ----
+            _lbStatus = NewLabel("", 14, 240, 432);
+            _lbStatus.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            Controls.Add(_lbStatus);
+            _lbCam = NewLabel("摄像头：检测中…", 14, 262, 432);
+            _lbCam.ForeColor = Color.FromArgb(90, 90, 90);
+            Controls.Add(_lbCam);
+
+            Button btnOn = new Button();
+            btnOn.Text = "立即点亮";
+            btnOn.Size = new Size(Ui.S(96), Ui.S(30));
+            btnOn.Location = new Point(Ui.S(14), Ui.S(288));
+            btnOn.Click += delegate { _app.ShowWhite(); };
+            Controls.Add(btnOn);
+
+            Button btnOff = new Button();
+            btnOff.Text = "关闭白屏";
+            btnOff.Size = new Size(Ui.S(96), Ui.S(30));
+            btnOff.Location = new Point(Ui.S(118), Ui.S(288));
+            btnOff.Click += delegate { _app.CloseWhite(); };
+            Controls.Add(btnOff);
+
+            Label lbPoll = NewLabel("检测间隔(ms)", 222, 290, 90);
+            Controls.Add(lbPoll);
+            _nudPoll = new NumericUpDown();
+            _nudPoll.Minimum = 300; _nudPoll.Maximum = 10000; _nudPoll.Increment = 100;
+            _nudPoll.Width = Ui.S(72);
+            _nudPoll.Location = new Point(Ui.S(312), Ui.S(286));
+            _nudPoll.ValueChanged += delegate
+            {
+                if (_syncing) return;
+                _app.SetPollMs((int)_nudPoll.Value);
+            };
+            Controls.Add(_nudPoll);
+
+            // ---- 日志 ----
+            _log = new ListBox();
+            _log.Location = new Point(Ui.S(14), Ui.S(326));
+            _log.Size = new Size(Ui.S(432), Ui.S(88));
+            _log.BorderStyle = BorderStyle.FixedSingle;
+            Controls.Add(_log);
+
+            FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                if (_app.IsExiting) return;
+                e.Cancel = true;
+                Hide();   // 关窗口 = 隐藏到托盘，程序继续检测
+            };
+
+            Sync();
+            Log("就绪。等待摄像头调用…");
+        }
+
+        private Label NewLabel(string text, int x, int y, int w)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.AutoSize = false;
+            l.Location = new Point(Ui.S(x), Ui.S(y));
+            l.Size = new Size(Ui.S(w), Ui.S(20));
+            return l;
+        }
+
+        public void Sync()
+        {
+            _syncing = true;
+            try
+            {
+                Settings c = _app.Settings;
+                _cbEnabled.Checked = c.Enabled;
+                _cbEasi.Checked = c.BlockEasi;
+                _nudBrightness.Value = c.Brightness;
+                _nudWarmth.Value = c.Warmth;
+                if (_nudPoll.Value != c.PollMs) _nudPoll.Value = c.PollMs;
+                _swatch.BackColor = c.GetColor();
+            }
+            catch { }
+            _syncing = false;
+        }
+
+        public void SetStatus(bool white, string state)
+        {
+            _lbStatus.Text = white ? "白屏：亮起" : "白屏：已关闭";
+            _lbStatus.ForeColor = white ? Color.FromArgb(22, 130, 60) : Color.FromArgb(90, 90, 90);
+            _lbCam.Text = state;
+        }
+
+        public void Log(string text)
+        {
+            try
+            {
+                _log.Items.Insert(0, DateTime.Now.ToString("HH:mm:ss") + "  " + text);
+                while (_log.Items.Count > 200) _log.Items.RemoveAt(_log.Items.Count - 1);
+            }
+            catch { }
+        }
+    }
+
+    // ------------------------------------------------------------------ 应用主体
+    internal sealed class LightApp : ApplicationContext
+    {
+        public readonly Settings Settings;
+        private readonly List<LightForm> _forms = new List<LightForm>();
+        private SettingsForm _settingsForm;
+        private Timer _screenWatch;
+        private Timer _cameraWatch;
+        private Timer _keepAwake;
+        private string _screensKey = "";
+        private bool _exiting;
+        private bool _whiteVisible;
+        private List<string> _camActive = new List<string>();
+        private NotifyIcon _tray;
+
+        public bool IsExiting { get { return _exiting; } }
+
+        public LightApp()
+        {
+            Settings = Settings.Load();
+        }
+
+        public void Start()
+        {
+            BuildTray();
+            _settingsForm = new SettingsForm(this);
+            _settingsForm.Show();
+
+            _camActive = new List<string>();   // 启动时基线为空：若已在用摄像头，第一拍就点亮
+            _screenWatch = new Timer();
+            _screenWatch.Interval = 1000;
+            _screenWatch.Tick += delegate { CheckScreens(); };
+            _screenWatch.Start();
+
+            _cameraWatch = new Timer();
+            _cameraWatch.Interval = Settings.PollMs;
+            _cameraWatch.Tick += delegate { CheckCamera(); };
+            _cameraWatch.Start();
+
+            _keepAwake = new Timer();
+            _keepAwake.Interval = 30000;
+            _keepAwake.Tick += delegate { KeepAwake(); };
+            _keepAwake.Start();
+        }
+
+        private void BuildTray()
+        {
+            try
+            {
+                _tray = new NotifyIcon();
+                _tray.Icon = AppIcon.Get();
+                _tray.Text = "ScreenLight - 摄像头触发白屏补光";
+                _tray.Visible = true;
+                ContextMenuStrip menu = new ContextMenuStrip();
+                ToolStripMenuItem miShow = new ToolStripMenuItem("设置");
+                miShow.Click += delegate { ShowSettings(); };
+                menu.Items.Add(miShow);
+                ToolStripMenuItem miToggle = new ToolStripMenuItem("点亮 / 关闭白屏");
+                miToggle.Click += delegate { ToggleWhite(); };
+                menu.Items.Add(miToggle);
+                menu.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem miExit = new ToolStripMenuItem("退出");
+                miExit.Click += delegate { Exit(); };
+                menu.Items.Add(miExit);
+                _tray.ContextMenuStrip = menu;
+                _tray.DoubleClick += delegate { ShowSettings(); };
+            }
+            catch { _tray = null; }
+        }
+
+        public void ShowSettings()
+        {
+            try
+            {
+                if (_settingsForm == null || _settingsForm.IsDisposed)
+                    _settingsForm = new SettingsForm(this);
+                _settingsForm.Show();
+                _settingsForm.BringToFront();
+                _settingsForm.Activate();
+            }
+            catch { }
+        }
+
+        private void KeepAwake()
+        {
+            try
+            {
+                if (_whiteVisible)
+                    Native.SetThreadExecutionState(Native.ES_CONTINUOUS
+                        | Native.ES_DISPLAY_REQUIRED | Native.ES_SYSTEM_REQUIRED);
+                else
+                    Native.SetThreadExecutionState(Native.ES_CONTINUOUS);
+            }
+            catch { }
+        }
+
+        private static string ScreenKey()
+        {
+            Screen[] all = Screen.AllScreens;
+            string k = all.Length.ToString();
+            for (int i = 0; i < all.Length; i++)
+            {
+                Rectangle b = all[i].Bounds;
+                k += "|" + b.X + "," + b.Y + "," + b.Width + "," + b.Height
+                   + "," + (all[i].Primary ? "P" : "S");
+            }
+            return k;
+        }
+
+        private void RebuildForms()
+        {
+            foreach (LightForm f in _forms) { try { f.Dispose(); } catch { } }
+            _forms.Clear();
+            Screen[] all = Screen.AllScreens;
+            for (int i = 0; i < all.Length; i++)
+            {
+                bool primary = all[i].Primary;
+                LightForm f = new LightForm(this, i, primary, primary);
+                _forms.Add(f);
+                if (_whiteVisible) f.Show();
+            }
+            _screensKey = ScreenKey();
+        }
+
+        private void CheckScreens()
+        {
+            if (_exiting) return;
+            try { if (ScreenKey() != _screensKey) RebuildForms(); }
+            catch { }
+        }
+
+        private List<string> Filter(List<string> apps)
+        {
+            List<string> outList = new List<string>();
+            foreach (string a in apps)
+            {
+                if (Settings.BlockEasi && CameraProbe.IsEasi(a)) continue;
+                outList.Add(a);
+            }
+            return outList;
+        }
+
+        // 摄像头轮询：只在“无 → 有”这一刻点亮。
+        // 用户关掉白屏后，同一轮摄像头使用期间不再亮；释放后再次调用才触发新一轮。
+        private void CheckCamera()
+        {
+            if (_exiting) return;
+            try
+            {
+                List<string> now = Settings.Enabled ? Filter(CameraProbe.ActiveApps()) : new List<string>();
+
+                // 差集触发（与 Guard_Light 1.9.0 一致）：只有"新出现的程序"才算一次调用。
+                // 不用"有无"边沿——某个程序的记录卡在 Stop=0 时会让 isNow 恒为 true，
+                // 之后真正的调用就再也算不上"新出现"，白屏永不亮。
+                List<string> added = new List<string>();
+                foreach (string a in now)
+                {
+                    if (!_camActive.Contains(a)) added.Add(a);
+                }
+                bool was = _camActive.Count > 0;
+                bool isNow = now.Count > 0;
+
+                if (added.Count > 0)
+                {
+                    ShowWhite();
+                    ShowHud("摄像头被调用：" + CameraProbe.Join(added));
+                    if (_settingsForm != null) _settingsForm.Log("摄像头被调用：" + CameraProbe.Join(added) + " → 白屏亮起");
+                }
+                else if (!isNow && was)
+                {
+                    if (_settingsForm != null) _settingsForm.Log("摄像头已释放");
+                }
+                _camActive = now;
+
+                string state = !Settings.Enabled ? "摄像头：检测已关闭"
+                    : (isNow ? "摄像头：正在使用 —— " + CameraProbe.Join(now) : "摄像头：未检测到使用");
+                _settingsFormStatus = state;
+                if (_settingsForm != null) _settingsForm.SetStatus(_whiteVisible, state);
+            }
+            catch { }
+        }
+
+        public void ApplyColor()
+        {
+            foreach (LightForm f in _forms)
+            {
+                try { f.ApplyColor(); } catch { }
+            }
+        }
+
+        public void Adjust(int dBrightness, int dWarmth)
+        {
+            Settings.Brightness += dBrightness;
+            Settings.Warmth += dWarmth;
+            Settings.Save();
+            ApplyColor();
+            if (_settingsForm != null) _settingsForm.Sync();
+            ShowHud(Settings.Describe());
+        }
+
+        public void ShowHud(string text)
+        {
+            foreach (LightForm f in _forms)
+            {
+                if (f.HasHud) { f.ShowHud(text); return; }
+            }
+        }
+
+        public void ShowWhite()
+        {
+            _whiteVisible = true;
+            try
+            {
+                if (_forms.Count == 0) { RebuildForms(); return; }
+                foreach (LightForm f in _forms)
+                {
+                    if (!f.Visible) f.Show();
+                    else { f.ApplyBounds(); f.BringToFront(); }
+                }
+            }
+            catch { }
+            KeepAwake();
+            if (_settingsForm != null) _settingsForm.SetStatus(true, _settingsFormStatus);
+        }
+
+        private string _settingsFormStatus = "";
+
+        public void CloseWhite()
+        {
+            _whiteVisible = false;
+            foreach (LightForm f in _forms)
+            {
+                try { f.Hide(); } catch { }
+            }
+            KeepAwake();
+            if (_settingsForm != null) _settingsForm.SetStatus(false, _settingsFormStatus);
+        }
+
+        public void ToggleWhite()
+        {
+            if (_whiteVisible) CloseWhite();
+            else ShowWhite();
+        }
+
+        public void SetEnabled(bool on)
+        {
+            Settings.Enabled = on;
+            Settings.Save();
+            if (!on) CloseWhite();
+            _camActive.Clear();
+            if (_settingsForm != null) _settingsForm.Log(on ? "检测已开启" : "检测已关闭");
+        }
+
+        public void SetBlockEasi(bool on)
+        {
+            Settings.BlockEasi = on;
+            Settings.Save();
+            _camActive.Clear();
+            if (_settingsForm != null) _settingsForm.Log(on ? "已屏蔽 EasiCamera（它调用摄像头不亮）" : "EasiCamera 调用摄像头也会亮");
+        }
+
+        public void SetBrightness(int v)
+        {
+            Settings.Brightness = v;
+            Settings.Save();
+            ApplyColor();
+            if (_settingsForm != null) _settingsForm.Sync();
+        }
+
+        public void SetWarmth(int v)
+        {
+            Settings.Warmth = v;
+            Settings.Save();
+            ApplyColor();
+            if (_settingsForm != null) _settingsForm.Sync();
+        }
+
+        public void SetPollMs(int v)
+        {
+            Settings.PollMs = v;
+            Settings.Save();
+            try { if (_cameraWatch != null) _cameraWatch.Interval = Settings.PollMs; }
+            catch { }
+            if (_settingsForm != null) _settingsForm.Sync();
+        }
+
+        public void Exit()
+        {
+            if (_exiting) return;
+            _exiting = true;
+            try { Native.SetThreadExecutionState(Native.ES_CONTINUOUS); } catch { }
+            try { if (_screenWatch != null) _screenWatch.Stop(); } catch { }
+            try { if (_cameraWatch != null) _cameraWatch.Stop(); } catch { }
+            try { if (_keepAwake != null) _keepAwake.Stop(); } catch { }
+            try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
+            foreach (LightForm f in _forms) { try { f.Dispose(); } catch { } }
+            _forms.Clear();
+            ExitThread();
+        }
+    }
+
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            try { Native.SetProcessDPIAware(); } catch { }
+            Ui.Detect();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.ThreadException += OnThreadException;
+            AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
+
+            LightApp app = new LightApp();
+            // 命令行覆盖注册表（便于自动化/测试）
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (a == null || a.Length < 3) continue;
+                string low = a.ToLowerInvariant();
+                int v;
+                if ((low.StartsWith("/b:") || low.StartsWith("-b:")) && int.TryParse(a.Substring(3), out v))
+                    app.Settings.Brightness = v;
+                else if ((low.StartsWith("/w:") || low.StartsWith("-w:")) && int.TryParse(a.Substring(3), out v))
+                    app.Settings.Warmth = v;
+                else if (low == "/blockeasi" || low == "-blockeasi")
+                    app.Settings.BlockEasi = true;
+                else if ((low.StartsWith("/poll:") || low.StartsWith("-poll:")) && int.TryParse(a.Substring(6), out v))
+                    app.Settings.PollMs = v;
+            }
+            app.Settings.Clamp();
+            app.Start();
+            Application.Run(app);
+        }
+
+        private static void LogError(string msg)
+        {
+            try
+            {
+                string p = Path.Combine(Path.GetTempPath(), "ScreenLight_error.log");
+                File.AppendAllText(p, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + "\r\n");
+            }
+            catch { }
+        }
+        private static void OnThreadException(object sender, System.Threading.ThreadExceptionEventArgs e)
+        {
+            LogError("thread: " + (e.Exception != null ? e.Exception.ToString() : "?"));
+        }
+        private static void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
+        {
+            Exception ex = e.ExceptionObject as Exception;
+            LogError("unhandled: " + (ex != null ? ex.ToString() : "?"));
+        }
+    }
+}

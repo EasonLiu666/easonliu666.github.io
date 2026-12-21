@@ -1,0 +1,1269 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="x-ua-compatible" content="IE=edge">
+<meta charset="utf-8">
+<title>PPTX 视频提取器（无需 PowerShell 版）</title>
+<HTA:APPLICATION
+  ID="PPTXExtractorHta"
+  APPLICATIONNAME="PPTXVideoExtractor"
+  BORDER="thick"
+  CAPTION="yes"
+  INNERBORDER="no"
+  MAXIMIZEBUTTON="yes"
+  MINIMIZEBUTTON="yes"
+  SCROLL="auto"
+  SELECTION="no"
+  SINGLEINSTANCE="yes"
+  WINDOWSTATE="normal"
+  VERSION="1.1"/>
+
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0; background: #f0f2f6;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", Tahoma, sans-serif;
+    font-size: 13px; color: #1f2430;
+  }
+  .wrap { padding: 14px 16px 16px 16px; }
+  h1 { font-size: 17px; margin: 0 0 3px 0; font-weight: 700; color: #2563eb; letter-spacing: .5px; }
+  .sub { color: #78849a; font-size: 12px; margin-bottom: 12px; }
+  .panel {
+    background: #ffffff; border: 1px solid #e2e7ef; border-radius: 8px;
+    padding: 12px; margin-bottom: 12px;
+  }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  input[type=text] {
+    flex: 1 1 320px; height: 32px; padding: 0 10px;
+    border: 1px solid #d6dce6; border-radius: 4px; background: #f7f9fc; color: #1f2430;
+    font-family: inherit; font-size: 12px;
+  }
+  button {
+    height: 32px; padding: 0 15px; border: 1px solid #d6dce6;
+    background: #ffffff; border-radius: 4px; color: #1f2430;
+    font-family: inherit; font-size: 12px; cursor: pointer;
+    transition: background .15s, border-color .15s;
+  }
+  button:hover { background: #2563eb; border-color: #1d4ed8; color: #ffffff; }
+  button.primary {
+    background: #2563eb;
+    border-color: #1d4ed8; color: #ffffff; font-weight: 700;
+    height: 36px; padding: 0 24px;
+  }
+  button.primary:hover { background: #1d4ed8; border-color: #1e40af; }
+  select {
+    height: 32px; padding: 0 8px; border: 1px solid #d6dce6; border-radius: 4px;
+    background: #f7f9fc; color: #1f2430; font-family: inherit;
+  }
+  label.cb { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #4a5464; }
+
+  #grid { display: flex; flex-wrap: wrap; gap: 12px; align-content: flex-start; }
+  .card {
+    width: 216px; background: #f7f9fc; border: 1px solid #e2e7ef; border-radius: 8px;
+    padding: 9px; box-shadow: 0 1px 3px rgba(16,24,40,.07), 0 1px 2px rgba(16,24,40,.05);
+  }
+  .card:hover { border-color: #93b4f5; box-shadow: 0 2px 8px rgba(37,99,235,.10); }
+  .thumb { position: relative; height: 122px; background: #eef1f5; border-radius: 5px; overflow: hidden; }
+  .thumb video, .thumb .norow { width: 100%; height: 100%; background: #eef1f5; }
+  .thumb .audioico {
+    width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+    color: #9aa4b2; font-size: 34px;
+  }
+  .badge {
+    position: absolute; right: 0; top: 0; background: rgba(0,0,0,.72); color: #ffffff;
+    font-size: 10px; padding: 2px 7px; border-bottom-left-radius: 5px;
+  }
+  .title { font-size: 12px; font-weight: 600; margin-top: 8px; color: #1f2430;
+           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta { font-size: 11px; color: #4a5464; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta2 { font-size: 10px; color: #84909f; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .btns { margin-top: 9px; display: flex; gap: 6px; }
+  .btns button { height: 28px; padding: 0 11px; font-size: 11px; }
+  .empty { text-align: center; color: #9aa4b2; padding: 60px 10px; }
+  .status { flex: 1 1 auto; color: #4a5464; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hint { color: #84909f; font-size: 11px; }
+  .loghead { color: #2563eb; font-weight: 600; font-size: 12px; }
+  .logbox {
+    background: #f7f9fc; color: #1f2430; border: 1px solid #e2e7ef; border-radius: 6px;
+    padding: 8px; height: 150px; overflow: auto; font-family: Consolas, "Courier New", monospace;
+    font-size: 11px; white-space: pre-wrap; margin: 0;
+  }
+  #fileDlg { display: none; }
+</style>
+
+<script language="JScript">
+// =====================================================================
+//  PPTX 视频提取器 - HTA 版
+//  仅依赖 Windows 自带的 mshta.exe + COM(Scripting.FileSystemObject / Shell.Application)
+//  不依赖 PowerShell、不依赖 .NET Framework、不需要安装任何东西
+//
+//  1.1 版修复要点：
+//    - 每一步失败都被记录到 scanErrors + 诊断日志，不再静默失败
+//    - 复制等待改为「文件数达标 + 总大小连续稳定」，超时放宽到 90 秒，且期间不卡界面
+//    - 打开压缩包有两级回退：先用隐藏副本，失败再用原文件；每种路径又用两种方式打开
+//    - Shell.Application 取不出媒体时，自动回退到 PowerShell 解压（命令行版已验证有效）
+// =====================================================================
+
+var fso = null, ws = null, sa = null;
+var rows = [];                 // 所有媒体条目
+var sessionDir = "";
+var seq = 0;
+var scanErrors = [];           // 扫描过程中的具体失败原因
+var logLines = [];             // 诊断日志
+var batchState = null;         // 批量扫描状态机
+
+var VIDEO_EXT = ".mp4.m4v.mov.wmv.avi.mpg.mpeg.mkv.webm.flv.asf.rmvb.rm.3gp.ogv.ts.m2ts.swf";
+var AUDIO_EXT = ".mp3.wav.wma.m4a.aac.flac.ogg.oga.opus.aiff.mid.midi";
+var OFFICE_EXT = ".pptx.pptm.ppsx.ppsm";
+
+// ---------- 初始化 ----------
+// ---------- 关于 ----------
+function showAbout() {
+  alert(
+    "PPTX 视频提取器\n" +
+    "版本 1.4.7\n" +
+    "作者 YongYuan_AC\n" +
+    "\n" +
+    "从 .pptx 里提取内嵌的视频 / 音频\n" +
+    "（文件本质是 ZIP，媒体存放在 ppt\\media\\）\n" +
+    "\n" +
+    "完全离线运行，不联网、不收集任何信息。\n" +
+    "\n" +
+    "本版本为 HTA 版：只依赖 Windows 自带的 mshta.exe，\n" +
+    "不需要 PowerShell，也不需要 .NET Framework。");
+}
+
+function init() {
+    fso = new ActiveXObject("Scripting.FileSystemObject");
+    ws  = new ActiveXObject("WScript.Shell");
+    sa  = new ActiveXObject("Shell.Application");
+
+    var base = ws.ExpandEnvironmentStrings("%TEMP%") + "\\PPTXVideoExtractor";
+    if (!fso.FolderExists(base)) { fso.CreateFolder(base); }
+    sessionDir = base + "\\" + (new Date()).getTime();
+    if (!fso.FolderExists(sessionDir)) { fso.CreateFolder(sessionDir); }
+
+    // 日志文件（界面之外再落一份，方便直接复制文本）
+    LOG_FILE = base + "\\hta-last-run.log";
+    try {
+        var lp = $("logPath");
+        if (lp) { lp.innerText = LOG_FILE; }
+    } catch (e) { }
+
+    centerWindow();
+    render();
+    logClear();
+    log("=== 会话开始 ===");
+    log("日志文件：" + LOG_FILE);
+    setStatus("就绪：点「添加 PPTX」选文件，或点「选择文件夹」批量扫描。");
+}
+
+function centerWindow() {
+    try {
+        var w = 980, h = 900;
+        resizeTo(w, h);
+        moveTo(Math.round((screen.availWidth - w) / 2), Math.round((screen.availHeight - h) / 2));
+    } catch (e) { }
+}
+
+function $(id) { return document.getElementById(id); }
+
+function setStatus(t) { $("statusText").innerText = t; }
+
+// 日志文件初始化 + 打开
+function openLogFile() {
+    try {
+        if (!LOG_FILE) { log("日志文件尚未初始化"); return; }
+        ws.Run("notepad.exe \"" + LOG_FILE + "\"", 1, false);
+    } catch (e) { }
+}
+
+// ---------- 诊断日志 ----------
+function logClear() {
+    logLines = [];
+    paintLog();
+}
+
+// 日志同时落到文件，用户可以直接打开复制文本，不用截图
+var LOG_FILE = "";
+function writeLogFile(t) {
+    try {
+        if (!LOG_FILE) {
+            LOG_FILE = ws.ExpandEnvironmentStrings("%TEMP%") + "\\PPTXVideoExtractor\\hta-last-run.log";
+            var d = fso.GetParentFolderName(LOG_FILE);
+            if (!fso.FolderExists(d)) { fso.CreateFolder(d); }
+            logPathReady = true;
+        }
+        var ts = fso.OpenTextFile(LOG_FILE, 8, true);   // 8 = ForAppending
+        var now = new Date();
+        ts.WriteLine(now.toTimeString().substring(0, 8) + "  " + String(t));
+        ts.Close();
+    } catch (e) { }
+}
+
+function log(t) {
+    logLines.push(String(t));
+    if (logLines.length > 500) {
+        var keep = [];
+        for (var k = logLines.length - 400; k < logLines.length; k++) { keep.push(logLines[k]); }
+        logLines = keep;
+    }
+    paintLog();
+    writeLogFile(t);
+}
+
+function paintLog() {
+    var el = $("logBox");
+    if (!el) { return; }
+    var s = "";
+    for (var i = 0; i < logLines.length; i++) { s += logLines[i] + "\n"; }
+    if (!s) { s = "（暂无日志）"; }
+    el.innerText = s;
+    try { el.scrollTop = el.scrollHeight; } catch (e) { }
+}
+
+function logErr(t) {
+    scanErrors.push(String(t));
+    log("!! 失败：" + t);
+}
+
+function copyLog() {
+    var s = "";
+    for (var i = 0; i < logLines.length; i++) { s += logLines[i] + "\n"; }
+    try {
+        if (window.clipboardData && window.clipboardData.setData) {
+            window.clipboardData.setData("Text", s);
+            setStatus("日志已复制到剪贴板（" + logLines.length + " 行）。");
+            return;
+        }
+    } catch (e) { }
+    alert("无法自动复制，请手动选中下方日志框内容复制。\n\n" + s);
+}
+
+function fmtSize(b) {
+    b = Number(b);
+    if (b >= 1073741824) { return (b / 1073741824).toFixed(2) + " GB"; }
+    if (b >= 1048576)    { return (b / 1048576).toFixed(1) + " MB"; }
+    if (b >= 1024)       { return Math.round(b / 1024) + " KB"; }
+    return b + " B";
+}
+
+function safeName(s) {
+    return s.replace(/[\\\/:*?"<>|]/g, "_");
+}
+
+function errText(ex) {
+    if (!ex) { return "未知错误"; }
+    if (ex.description) { return String(ex.description); }
+    if (ex.message) { return String(ex.message); }
+    return String(ex);
+}
+
+// ---------- 选择 PPTX ----------
+function pickFile() {
+    try { $("fileDlg").click(); } catch (e) { }
+}
+
+function fileDlgChanged() {
+    var p = $("fileDlg").value;
+    if (!p) { return; }
+    try { $("fileDlg").value = ""; } catch (e) { }
+    if (!fso.FileExists(p)) { alert("文件不存在：\n" + p); return; }
+    scanErrors = [];
+    logClear();
+    log("--- 单个文件：" + p);
+    addPptxAsync(p, false, null);
+}
+
+function pickFolder() {
+    var f = sa.BrowseForFolder(0, "选择包含 PPTX 的文件夹（会扫描子文件夹）", 0, "");
+    if (!f) { return; }
+    var p = "";
+    try { p = f.Self.Path; } catch (e) { return; }
+    if (!p) { return; }
+    $("txtSource").value = p;
+    scanFolder(p);
+}
+
+function scanFolder(root) {
+    var files = [];
+    collect(root, files);
+    if (files.length === 0) { alert("该文件夹里没有找到 .pptx / .pptm 文件。"); return; }
+    $("txtSource").value = root;
+    runBatch(files, root);
+}
+
+function collect(path, out) {
+    var folder;
+    try { folder = fso.GetFolder(path); } catch (e) {
+        log("跳过无法访问的文件夹：" + path);
+        return;
+    }
+    var fe = new Enumerator(folder.Files);
+    for (; !fe.atEnd(); fe.moveNext()) {
+        var ext = fso.GetExtensionName(fe.item().Path).toLowerCase();
+        if (OFFICE_EXT.indexOf("." + ext) >= 0) { out.push(fe.item().Path); }
+    }
+    var de = new Enumerator(folder.SubFolders);
+    for (; !de.atEnd(); de.moveNext()) {
+        try { collect(fe2(de.item().Path), out); } catch (e) { log("跳过无法访问的子文件夹：" + path); }
+    }
+}
+function fe2(p) { return p; }
+
+// ---------- 批量扫描（异步串联，界面不被卡住） ----------
+function runBatch(files, rootPath) {
+    scanErrors = [];
+    logClear();
+    rows = [];
+    batchState = { files: files, i: 0, root: rootPath, okCount: 0 };
+    log("开始扫描：共 " + files.length + " 个 PowerPoint 文件");
+    if (rootPath && files.length > 0) {
+        try {
+            $("txtOut").value = fso.BuildPath(fso.GetParentFolderName(files[0]), fso.GetBaseName(files[0]));
+        } catch (e) { }
+    }
+    runNext();
+}
+
+function runNext() {
+    var st = batchState;
+    if (!st) { return; }
+    if (st.i >= st.files.length) { finishBatch(); return; }
+    var f = st.files[st.i];
+    st.i++;
+    setStatus("正在扫描 (" + st.i + "/" + st.files.length + ")：" + fso.GetFileName(f));
+    log("--- [" + st.i + "/" + st.files.length + "] " + f);
+    addPptxAsync(f, true, function (ok) {
+        if (ok) { st.okCount++; }
+        runNext();
+    });
+}
+
+function buildErrorSummary(max) {
+    if (scanErrors.length === 0) {
+        var tail = "";
+        if (logLines.length > 0) { tail = "\n最后一条日志：" + logLines[logLines.length - 1]; }
+        return "（没有记录到具体异常）" + tail;
+    }
+    var s = "";
+    var n = scanErrors.length;
+    if (n > max) { n = max; }
+    for (var i = 0; i < n; i++) { s += (i + 1) + ". " + scanErrors[i] + "\n"; }
+    if (scanErrors.length > max) { s += "…还有 " + (scanErrors.length - max) + " 条，见下方「诊断日志」。\n"; }
+    return s;
+}
+
+function finishBatch() {
+    var st = batchState;
+    batchState = null;
+    var fileCount = st ? st.files.length : 0;
+    var n = rows.length;
+    log("=== 扫描结束：文件 " + fileCount + " 个，媒体 " + n + " 个，异常 " + scanErrors.length + " 条 ===");
+
+    if (n === 0) {
+        setStatus("扫描结束：没有找到嵌入的音视频（" + fileCount + " 个文件，" + scanErrors.length + " 条异常，见诊断日志）。");
+        alert("没有找到嵌入的音视频（共扫描 " + fileCount + " 个文件，其中 " + scanErrors.length + " 个出现异常）。\n\n" +
+              "注意：只有「插入 → 视频 → 此设备」嵌入保存的视频才在 PPTX 内部；\n" +
+              "「联机视频 / 链接到文件」方式插入的不会被打包进去。\n\n" +
+              "---- 每个文件的实际情况（前 6 条）----\n" + buildErrorSummary(6));
+    } else {
+        var extra = "";
+        if (scanErrors.length > 0) { extra = "（" + scanErrors.length + " 个文件有异常，见诊断日志）"; }
+        setStatus("扫描完成：共 " + n + " 个媒体" + extra + "。");
+        if (scanErrors.length > 0) {
+            alert("扫描完成：共 " + n + " 个媒体。\n但有 " + scanErrors.length + " 个文件处理异常：\n\n" + buildErrorSummary(6));
+        }
+    }
+    render();
+}
+
+// ---------- 处理单个 PPTX ----------
+// 复制成隐藏的临时副本后再处理，避免长时间占用原文件；复制失败则退回原文件
+function makeHiddenCopy(path, idx) {
+    try {
+        var src = fso.GetParentFolderName(path) + "\\" + fso.GetFileName(path);
+        var copyDir = sessionDir + "\\src";
+        if (!fso.FolderExists(copyDir)) { fso.CreateFolder(copyDir); }
+        var dest = copyDir + "\\" + idx + "_" + safeName(fso.GetFileName(path));
+        fso.CopyFile(path, dest, true);
+        try {
+            var f = fso.GetFile(dest);
+            f.Attributes = f.Attributes | 2;   // 2 = Hidden
+        } catch (e) { }
+        var sz = "";
+        try { sz = " (" + fmtSize(fso.GetFile(dest).Size) + ")"; } catch (e2) { }
+        log("copy ok -> " + dest + sz);
+        return dest;
+    } catch (e) {
+        log("copy FAIL (" + errText(e) + ") -> 改用原文件：" + path);
+        return path;
+    }
+}
+
+// 提取完成后清除所有隐藏副本
+function removeSourceCopies() {
+    try {
+        var copyDir = sessionDir + "\\src";
+        if (fso.FolderExists(copyDir)) { fso.DeleteFolder(copyDir, true); }
+    } catch (e) { }
+}
+
+// 两种方式打开一个 zip 命名空间：
+//  1) Shell.Application.NameSpace(完整路径)
+//  2) 打开所在文件夹 -> ParseName(文件名) -> GetFolder()   （有些机器 1) 会失败）
+function openZipFolder(p) {
+    var ns = null;
+    try { ns = sa.NameSpace(p); } catch (e) { ns = null; }
+    if (ns) { return { ns: ns, via: "方式1" }; }
+    try {
+        var parent = fso.GetParentFolderName(p);
+        var pns = sa.NameSpace(parent);
+        if (pns) {
+            var it = pns.ParseName(fso.GetFileName(p));
+            if (it) {
+                var fld = it.GetFolder();
+                if (fld) { return { ns: fld, via: "方式2(父目录定位)" }; }
+            }
+        }
+    } catch (e2) { }
+    return { ns: null, via: "" };
+}
+
+// 依次尝试：隐藏副本 -> 原文件
+function openArchive(copyPath, origPath) {
+    var tries = [];
+    tries.push(copyPath);
+    if (origPath && origPath !== copyPath) { tries.push(origPath); }
+    for (var i = 0; i < tries.length; i++) {
+        var p = tries[i];
+        var r = openZipFolder(p);
+        if (r.ns) { return { ns: r.ns, path: p, via: r.via }; }
+        log("open FAIL -> " + p);
+    }
+    return { ns: null, path: "", via: "" };
+}
+
+// ParseName 的大小写/命名兜底
+function findItem(folderObj, name) {
+    var it = null;
+    try { it = folderObj.ParseName(name); } catch (e) { it = null; }
+    if (it) { return it; }
+    try {
+        var e2 = new Enumerator(folderObj.Items());
+        for (; !e2.atEnd(); e2.moveNext()) {
+            if (String(e2.item().Name).toLowerCase() === String(name).toLowerCase()) { return e2.item(); }
+        }
+    } catch (e3) { }
+    return null;
+}
+
+function listNames(folderObj) {
+    var arr = [];
+    try {
+        var e = new Enumerator(folderObj.Items());
+        var k = 0;
+        for (; !e.atEnd() && k < 25; e.moveNext()) { arr.push(String(e.item().Name)); k++; }
+    } catch (err) { }
+    if (arr.length === 0) { return "(空)"; }
+    return arr.join(", ");
+}
+
+// ---------- 用系统自带 tar.exe 解压 ----------
+function tarExePath() {
+    try {
+        var w = ws.ExpandEnvironmentStrings("%windir%");
+        var c1 = w + "\\System32\\tar.exe";
+        if (fso.FileExists(c1)) { return c1; }
+        var c2 = w + "\\system32\\tar.exe";
+        if (fso.FileExists(c2)) { return c2; }
+    } catch (e) { }
+    return "";
+}
+
+function tryExtractWithTar(zipPath, destDir) {
+    var tar = tarExePath();
+    if (!tar) { log("tar.exe 不存在，跳过该方式"); return false; }
+    try {
+        var cmd = 'cmd.exe /c ""' + tar + '" -xf "' + zipPath + '" -C "' + destDir + '""';
+        log("尝试 tar 解压：" + cmd);
+        var rc = ws.Run(cmd, 0, true);      // 0 = 隐藏窗口, true = 同步等待
+        log("tar 返回码 = " + rc);
+        return (rc === 0);
+    } catch (e) {
+        log("tar 解压异常：" + errText(e));
+        return false;
+    }
+}
+
+// tar 解压后，把页码解析需要的小文件放到脚本期望的位置
+function preparePageFilesFromTar(dest) {
+    try {
+        var ppt = dest + "\\ppt";
+        if (fso.FileExists(ppt + "\\presentation.xml")) {
+            fso.CopyFile(ppt + "\\presentation.xml", dest + "\\presentation.xml", true);
+        }
+        if (fso.FileExists(ppt + "\\_rels\\presentation.xml.rels")) {
+            fso.CopyFile(ppt + "\\_rels\\presentation.xml.rels", dest + "\\presentation.xml.rels", true);
+        }
+        var relsSrc = ppt + "\\slides\\_rels";
+        if (fso.FolderExists(relsSrc)) {
+            var rd = dest + "\\rels";
+            if (!fso.FolderExists(rd)) { fso.CreateFolder(rd); }
+            var en = new Enumerator(fso.GetFolder(relsSrc).Files);
+            for (; !en.atEnd(); en.moveNext()) {
+                fso.CopyFile(en.item().Path, rd + "\\" + en.item().Name, true);
+            }
+        }
+    } catch (e) { log("准备页码关系文件失败（不影响提取）：" + errText(e)); }
+}
+
+function listDirNames(dir) {
+    var s = "";
+    try {
+        var en = new Enumerator(fso.GetFolder(dir).SubFolders);
+        for (; !en.atEnd(); en.moveNext()) { s += en.item().Name + ", "; }
+    } catch (e) { }
+    return s;
+}
+
+function addPptxAsync(path, quiet, cb) {
+    if (!quiet) { rows = []; }
+    seq++;
+    var dest = sessionDir + "\\" + seq;
+    if (!fso.FolderExists(dest)) { fso.CreateFolder(dest); }
+    var mediaDir = dest + "\\media";
+    if (!fso.FolderExists(mediaDir)) { fso.CreateFolder(mediaDir); }
+
+    var ctx = {
+        path: path, quiet: quiet, dest: dest, mediaDir: mediaDir,
+        cb: cb, added: 0, usedPath: path,
+        pptFolder: null, presFile: null, presRelsRoot: null, slidesRoot: null
+    };
+
+    var workingPath = makeHiddenCopy(path, seq);
+    ctx.usedPath = workingPath;
+
+    // 方式 1（首选）：用系统自带 tar.exe 解压。
+    // Shell.Application 在部分受限 / 单核机器上要么打不开、要么慢到超时，
+    // 而 tar.exe 是 Windows 10 1803+ / 11 自带的，走的是完全不同的通道。
+    var tarMedia = "";
+    try {
+        if (tryExtractWithTar(workingPath, dest)) {
+            var cand = dest + "\\ppt\\media";
+            if (fso.FolderExists(cand)) { tarMedia = cand; }
+            else { log("tar 解压完成，但没找到 ppt\\media（顶层内容：" + listDirNames(dest) + "）"); }
+        }
+    } catch (eTar) { log("tar 方式异常：" + errText(eTar)); }
+
+    if (tarMedia) {
+        log("解压方式 = tar.exe，媒体目录：" + tarMedia);
+        preparePageFilesFromTar(dest);
+        afterMedia(ctx, tarMedia);
+        return;
+    }
+    log("tar 方式不可用，回退到 Shell.Application");
+
+    var opened = openArchive(workingPath, path);
+    if (!opened.ns) {
+        var m0 = "打不开压缩包（隐藏副本和原文件都打不开）：" + path;
+        logErr(m0);
+        finishAdd(ctx, false, m0);
+        return;
+    }
+    ctx.usedPath = opened.path;
+    log("namespace ok (" + opened.via + ") -> " + opened.path);
+
+    var pptItem = findItem(opened.ns, "ppt");
+    if (!pptItem) {
+        var m1 = "压缩包顶层没有 ppt/ 目录（顶层内容：" + listNames(opened.ns) + "）：" + path;
+        logErr(m1);
+        finishAdd(ctx, false, m1);
+        return;
+    }
+    var pptFolder = null;
+    try { pptFolder = pptItem.GetFolder(); } catch (e) { pptFolder = null; }
+    if (!pptFolder) {
+        var m2 = "无法进入 ppt/ 目录：" + path;
+        logErr(m2);
+        finishAdd(ctx, false, m2);
+        return;
+    }
+    ctx.pptFolder = pptFolder;
+    log("ppt folder ok，内容：" + listNames(pptFolder));
+
+    var mediaItem = findItem(pptFolder, "media");
+    if (!mediaItem) {
+        var m3 = "该文件里没有 ppt/media（通常表示未嵌入媒体）：" + path;
+        logErr(m3);
+        finishAdd(ctx, false, m3);
+        return;
+    }
+    var mediaRoot = null;
+    try { mediaRoot = mediaItem.GetFolder(); } catch (e2) { mediaRoot = null; }
+    if (!mediaRoot) {
+        var m4 = "无法进入 ppt/media/ 目录：" + path;
+        logErr(m4);
+        finishAdd(ctx, false, m4);
+        return;
+    }
+
+    // 枚举 ppt/ 下的条目，同时记下页码解析需要的东西
+    var allNames = [];
+    var wantItems = [];
+    var wantNames = [];
+    var wantSizes = [];
+    try {
+        var e3 = new Enumerator(pptFolder.Items());
+        for (; !e3.atEnd(); e3.moveNext()) {
+            var pnm = String(e3.item().Name).toLowerCase();
+            if (pnm === "slides") { ctx.slidesRoot = e3.item().GetFolder(); }
+            else if (pnm === "presentation.xml") { ctx.presFile = e3.item(); }
+            else if (pnm === "_rels") { ctx.presRelsRoot = e3.item().GetFolder(); }
+        }
+    } catch (e4) { }
+
+    try {
+        var em = new Enumerator(mediaRoot.Items());
+        for (; !em.atEnd(); em.moveNext()) {
+            var it = em.item();
+            if (it.IsFolder) { continue; }
+            var nm = String(it.Name);
+            var ext = "." + fso.GetExtensionName(nm).toLowerCase();
+            allNames.push(nm);
+            if (VIDEO_EXT.indexOf(ext) >= 0 || AUDIO_EXT.indexOf(ext) >= 0) {
+                var sz = 0;
+                try { sz = Number(it.Size); } catch (e5) { sz = 0; }
+                if (!sz) { sz = 0; }
+                wantItems.push(it);
+                wantNames.push(nm);
+                wantSizes.push(sz);
+            }
+        }
+    } catch (e6) {
+        var m5 = "枚举 ppt/media/ 失败（" + errText(e6) + "）：" + path;
+        logErr(m5);
+        finishAdd(ctx, false, m5);
+        return;
+    }
+
+    log("media items: " + allNames.length + " -> " + (allNames.length ? allNames.join(", ") : "(空)"));
+    if (wantNames.length === 0) {
+        var m6 = "ppt/media 里没有音视频文件（里面有：" + (allNames.length ? allNames.join(", ") : "(空)") + "）：" + path;
+        logErr(m6);
+        finishAdd(ctx, false, m6);
+        return;
+    }
+    log("wanted: " + wantNames.length + " -> " + wantNames.join(", "));
+
+    var targetMedia = null;
+    try { targetMedia = sa.NameSpace(mediaDir); } catch (e7) { targetMedia = null; }
+    if (!targetMedia) {
+        var m7 = "无法打开临时目录（Shell）：" + mediaDir;
+        logErr(m7);
+        finishAdd(ctx, false, m7);
+        return;
+    }
+
+    var issued = 0;
+    var issuedSizes = [];
+    for (var i = 0; i < wantItems.length; i++) {
+        try { targetMedia.CopyHere(wantItems[i], 20); issued++; issuedSizes.push(wantSizes[i]); }
+        catch (e8) { log("CopyHere 失败：" + wantNames[i] + " -> " + errText(e8)); }
+    }
+    log("copyhere issued: " + issued + "/" + wantNames.length);
+
+    // 只统计真正发出去的那些，避免某个失败时永远等不到目标字节数
+    var expectBytes = 0;
+    for (var j = 0; j < issuedSizes.length; j++) { expectBytes += issuedSizes[j]; }
+    if (expectBytes > 0) { log("expect bytes: " + fmtSize(expectBytes)); }
+
+    waitFilesStable(mediaDir, issued, expectBytes, 90000,
+        function (c, total, el) {
+            setStatus("正在复制媒体 " + c + "/" + wantNames.length +
+                      "（已等待 " + el + " 秒，已复制 " + fmtSize(total) + (expectBytes ? " / " + fmtSize(expectBytes) : "") + "）");
+        },
+        function (okWait, c, total, el) {
+            log("copied: " + c + "/" + wantNames.length + "，共 " + fmtSize(total) + "，用时约 " + el + " 秒，waitOk=" + okWait);
+            var missing = verifyMedia(mediaDir, wantNames, wantSizes);
+            if (missing.length > 0) {
+                log("缺失/不完整：" + missing.join(", ") + " -> 尝试备用方式");
+                tryFallbackCopy(ctx, mediaItem, wantNames, wantSizes);
+            } else {
+                afterMedia(ctx, mediaDir);
+            }
+        });
+}
+
+// 备用方式 1：整目录 CopyHere（只发一次命令，比逐文件稳）
+function tryFallbackCopy(ctx, mediaItem, wantNames, wantSizes) {
+    var fbDir = ctx.dest + "\\fb";
+    try { if (!fso.FolderExists(fbDir)) { fso.CreateFolder(fbDir); } } catch (e) { }
+    var target = null;
+    try { target = sa.NameSpace(fbDir); } catch (e2) { target = null; }
+    if (!target) { tryPsExtract(ctx, wantNames, wantSizes); return; }
+    try {
+        target.CopyHere(mediaItem, 20);
+        log("fallback(整目录) copyhere issued -> " + fbDir + "\\media");
+    } catch (e3) {
+        log("fallback(整目录) 失败：" + errText(e3));
+        tryPsExtract(ctx, wantNames, wantSizes);
+        return;
+    }
+    waitFilesStable(fbDir + "\\media", wantNames.length, 0, 90000,
+        function (c, total, el) { setStatus("备用方式复制 " + c + "/" + wantNames.length + "（已等待 " + el + " 秒）"); },
+        function (okW, c, total, el) {
+            var md = fbDir + "\\media";
+            log("fallback copied: " + c + "/" + wantNames.length + "（" + fmtSize(total) + "，" + el + " 秒）");
+            var missing = verifyMedia(md, wantNames, wantSizes);
+            if (c > 0 && missing.length === 0) { afterMedia(ctx, md); }
+            else if (c > 0 && countMedia(md) > 0) { afterMedia(ctx, md); }
+            else { tryPsExtract(ctx, wantNames, wantSizes); }
+        });
+}
+
+// 备用方式 2：调用 Windows 自带 PowerShell 解压（与已验证有效的命令行版同一条链路）
+function ensurePsScript() {
+    var ps1 = sessionDir + "\\unzip_media.ps1";
+    try {
+        if (fso.FileExists(ps1)) { return ps1; }
+    } catch (e) { }
+    var lines = [];
+    lines.push("$ErrorActionPreference = \"Stop\"");
+    lines.push("$z = $args[0]");
+    lines.push("$o = $args[1]");
+    lines.push("try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue } catch { }");
+    lines.push("$zip = [System.IO.Compression.ZipFile]::OpenRead($z)");
+    lines.push("foreach ($e in $zip.Entries) {");
+    lines.push("  $n = $e.FullName");
+    lines.push("  if ($n.Length -eq 0) { continue }");
+    lines.push("  if ($n.EndsWith(\"/\")) { continue }");
+    lines.push("  if (-not $n.ToLower().StartsWith(\"ppt/media/\")) { continue }");
+    lines.push("  $fn = [System.IO.Path]::GetFileName($n)");
+    lines.push("  if ($fn.Length -eq 0) { continue }");
+    lines.push("  $d = Join-Path $o $fn");
+    lines.push("  $fs = [System.IO.File]::Create($d)");
+    lines.push("  $s = $e.Open()");
+    lines.push("  $s.CopyTo($fs)");
+    lines.push("  $s.Dispose()");
+    lines.push("  $fs.Dispose()");
+    lines.push("  Write-Output (\"OK \" + $fn)");
+    lines.push("}");
+    lines.push("$zip.Dispose()");
+    lines.push("Write-Output \"DONE\"");
+    try {
+        var ts = fso.OpenTextFile(ps1, 2, true);
+        ts.Write(lines.join("\r\n"));
+        ts.Close();
+        return ps1;
+    } catch (e2) {
+        log("无法写入备用脚本：" + errText(e2));
+        return "";
+    }
+}
+
+function tryPsExtract(ctx, wantNames, wantSizes) {
+    var outDir = ctx.dest + "\\ps";
+    try { if (!fso.FolderExists(outDir)) { fso.CreateFolder(outDir); } } catch (e) { }
+    var ps1 = ensurePsScript();
+    if (!ps1) { afterMedia(ctx, ctx.mediaDir); return; }
+
+    var zipPath = ctx.usedPath;
+    var logFile = ctx.dest + "\\ps.log";
+    var cmdLine = "cmd.exe /c powershell -NoProfile -NoLogo -ExecutionPolicy Bypass -File \"" +
+                  ps1 + "\" \"" + zipPath + "\" \"" + outDir + "\" > \"" + logFile + "\" 2>&1";
+    log("fallback(PowerShell) -> " + cmdLine);
+    setStatus("正在用 PowerShell 备用方式解压…");
+
+    var rc = -1;
+    try { rc = ws.Run(cmdLine, 0, true); }
+    catch (e2) { log("PowerShell 调用失败：" + errText(e2)); }
+    log("PowerShell rc=" + rc);
+
+    try {
+        if (fso.FileExists(logFile)) {
+            var ts = fso.OpenTextFile(logFile, 1, false, -1);
+            var lt = ts.ReadAll();
+            ts.Close();
+            lt = String(lt).replace(/\r/g, "");
+            var arr = lt.split("\n");
+            var shown = 0;
+            for (var i = 0; i < arr.length && shown < 12; i++) {
+                if (arr[i]) { log("  ps> " + arr[i]); shown++; }
+            }
+        }
+    } catch (e3) { }
+
+    if (countMedia(outDir) > 0) {
+        log("PowerShell 解压成功 -> " + outDir);
+        afterMedia(ctx, outDir);
+        return;
+    }
+    var m = "三种方式都没能取出媒体（Shell 逐项 / Shell 整目录 / PowerShell）：" + ctx.path;
+    logErr(m);
+    afterMedia(ctx, ctx.mediaDir);
+}
+
+// 校验目标目录里是不是真的有完整文件
+function verifyMedia(dir, names, sizes) {
+    var missing = [];
+    for (var i = 0; i < names.length; i++) {
+        var p = dir + "\\" + names[i];
+        var sz = -1;
+        try { if (fso.FileExists(p)) { sz = Number(fso.GetFile(p).Size); } } catch (e) { sz = -1; }
+        if (sz < 1) { missing.push(names[i] + "(不存在或 0 字节)"); continue; }
+        if (sizes && sizes[i] && sizes[i] > 0 && sz < sizes[i]) {
+            missing.push(names[i] + "(不完整 " + fmtSize(sz) + "/" + fmtSize(sizes[i]) + ")");
+        }
+    }
+    return missing;
+}
+
+function countMedia(dir) {
+    var n = 0;
+    try {
+        var fd = fso.GetFolder(dir);
+        var fe = new Enumerator(fd.Files);
+        for (; !fe.atEnd(); fe.moveNext()) {
+            var ext = "." + fso.GetExtensionName(fe.item().Name).toLowerCase();
+            if (VIDEO_EXT.indexOf(ext) >= 0 || AUDIO_EXT.indexOf(ext) >= 0) {
+                if (Number(fe.item().Size) > 0) { n++; }
+            }
+        }
+    } catch (e) { }
+    return n;
+}
+
+// 异步等待：文件数达标 + 总大小连续稳定（不再固定 24 秒，也不再忙等卡界面）
+function waitFilesStable(dir, expect, needBytes, maxMs, tick, done) {
+    var st = {
+        dir: dir, expect: expect, needBytes: needBytes, maxMs: maxMs,
+        tick: tick, done: done,
+        t0: (new Date()).getTime(),
+        lastSize: -1, stable: 0
+    };
+    if (!st.expect || st.expect < 1) {
+        log("无需等待（expect=" + st.expect + "）");
+        done(false, 0, 0, 0);
+        return;
+    }
+    pollFiles(st);
+}
+
+function pollFiles(st) {
+    var count = 0, total = 0;
+    try {
+        var fd = fso.GetFolder(st.dir);
+        var fe = new Enumerator(fd.Files);
+        for (; !fe.atEnd(); fe.moveNext()) {
+            count++;
+            try { total += Number(fe.item().Size); } catch (e) { }
+        }
+    } catch (e2) { count = 0; total = 0; }
+
+    var elapsed = Math.round(((new Date()).getTime() - st.t0) / 1000);
+    if (st.tick) { st.tick(count, total, elapsed); }
+
+    if (count >= st.expect && total > 0) {
+        var bytesOk = true;
+        if (st.needBytes && st.needBytes > 0 && total < st.needBytes) { bytesOk = false; }
+        if (bytesOk) {
+            if (total === st.lastSize) { st.stable++; } else { st.stable = 0; }
+            if (st.stable >= 2) {
+                log("wait done: " + count + " 个，" + fmtSize(total) + "，" + elapsed + " 秒");
+                st.done(true, count, total, elapsed);
+                return;
+            }
+        } else { st.stable = 0; }
+        st.lastSize = total;
+    }
+
+    if (((new Date()).getTime() - st.t0) >= st.maxMs) {
+        log("wait timeout: " + count + "/" + st.expect + " 个，" + fmtSize(total) + "，" + elapsed + " 秒");
+        st.done(false, count, total, elapsed);
+        return;
+    }
+    window.setTimeout(function () { pollFiles(st); }, 700);
+}
+
+function afterMedia(ctx, mediaDir) {
+    // 复制页码信息所需的小文件
+    try {
+        var wantRels = ctx.dest + "\\rels";
+        if (!fso.FolderExists(wantRels)) { fso.CreateFolder(wantRels); }
+        var targetRoot = sa.NameSpace(ctx.dest);
+        if (targetRoot && ctx.presFile) { targetRoot.CopyHere(ctx.presFile, 20); }
+        if (targetRoot && ctx.presRelsRoot) {
+            var er = new Enumerator(ctx.presRelsRoot.Items());
+            for (; !er.atEnd(); er.moveNext()) {
+                if (String(er.item().Name).toLowerCase() === "presentation.xml.rels") { targetRoot.CopyHere(er.item(), 20); }
+            }
+        }
+        var countRels = 0;
+        if (ctx.slidesRoot) {
+            var targetRels = sa.NameSpace(wantRels);
+            var inner = null;
+            var es = new Enumerator(ctx.slidesRoot.Items());
+            for (; !es.atEnd(); es.moveNext()) {
+                if (String(es.item().Name).toLowerCase() === "_rels") { inner = es.item().GetFolder(); }
+            }
+            if (targetRels && inner) {
+                var ei = new Enumerator(inner.Items());
+                for (; !ei.atEnd(); ei.moveNext()) {
+                    var nmx = String(ei.item().Name).toLowerCase();
+                    if (nmx.length > 5 && nmx.substring(nmx.length - 5) === ".rels") {
+                        targetRels.CopyHere(ei.item(), 20);
+                        countRels++;
+                    }
+                }
+            }
+        }
+    } catch (e) { log("复制页码关系文件失败（不影响提取）：" + errText(e)); }
+
+    var pageMap = buildPageMap(ctx.dest);
+    var pptName = fso.GetBaseName(ctx.path);
+    var got = 0;
+    try {
+        var mf = fso.GetFolder(mediaDir);
+        var ef = new Enumerator(mf.Files);
+        for (; !ef.atEnd(); ef.moveNext()) {
+            var f = ef.item();
+            var fext = "." + fso.GetExtensionName(f.Path).toLowerCase();
+            var isVideo = VIDEO_EXT.indexOf(fext) >= 0;
+            var isAudio = AUDIO_EXT.indexOf(fext) >= 0;
+            if (!isVideo && !isAudio) { continue; }
+            if (Number(f.Size) < 1) { log("跳过 0 字节文件：" + f.Name); continue; }
+            var key = "ppt/media/" + f.Name;
+            var pages = pageMap[key] ? pageMap[key] : "";
+            rows.push({
+                id: rows.length + 1,
+                ppt: pptName,
+                src: f.Path,
+                name: f.Name,
+                size: f.Size,
+                kind: isVideo ? "视频" : "音频",
+                pages: pages,
+                sel: isVideo
+            });
+            got++;
+        }
+    } catch (e2) {
+        logErr("读取已复制的媒体失败（" + errText(e2) + "）：" + ctx.path);
+    }
+    log("rows: " + got + "（累计 " + rows.length + "）");
+    ctx.added = got;
+    finishAdd(ctx, got > 0, "");
+}
+
+function finishAdd(ctx, ok, errMsg) {
+    if (!ctx.quiet) {
+        if (!ok) {
+            alert("无法读取：" + ctx.path + "\n\n" + (errMsg ? errMsg : "未知原因") +
+                  "\n\n可能原因：PPT 已加密、文件损坏，或扩展名不是新版格式(.pptx)。\n完整过程请看窗口下方的「诊断日志」。");
+        }
+        if (ok) { setStatus("扫描完成：共 " + rows.length + " 个媒体。"); }
+        if (!$("txtOut").value) { $("txtOut").value = fso.GetParentFolderName(ctx.path) + "\\" + fso.GetBaseName(ctx.path); }
+        render();
+    }
+    if (ctx.cb) { ctx.cb(ok, ctx.added); }
+}
+
+// ---------- 页码解析 ----------
+function readText(path) {
+    if (!fso.FileExists(path)) { return ""; }
+    try {
+        var ts = fso.OpenTextFile(path, 1, false, -1);
+        var s = ts.ReadAll();
+        ts.Close();
+        return s;
+    } catch (e) { return ""; }
+}
+
+function buildPageMap(dest) {
+    var map = {};
+    try {
+        var pres = readText(dest + "\\presentation.xml");
+        var rels = readText(dest + "\\presentation.xml.rels");
+        if (!pres || !rels) { return map; }
+
+        var ridToTarget = {};
+        var re = /<Relationship\b[^>]*>/gi, m;
+        while ((m = re.exec(rels)) !== null) {
+            var tag = m[0];
+            var idm = /Id="([^"]+)"/i.exec(tag);
+            var tgm = /Target="([^"]+)"/i.exec(tag);
+            if (idm && tgm) { ridToTarget[idm[1]] = tgm[1]; }
+        }
+
+        var order = [];
+        var re2 = /<p:sldId\b[^>]*>/gi;
+        while ((m = re2.exec(pres)) !== null) {
+            var rid = /r:id="([^"]+)"/i.exec(m[0]);
+            if (rid && ridToTarget[rid[1]]) {
+                var t = String(ridToTarget[rid[1]]).replace(/\\/g, "/");
+                t = t.replace(/^\/ppt\//i, "");
+                if (t.substring(0, 4) === "ppt/") { t = t.substring(4); }
+                order.push(t);
+            }
+        }
+
+        var relsFolder = dest + "\\rels";
+        for (var i = 0; i < order.length; i++) {
+            var mt = /^(slides[^\/]*)\/(slide\d+\.xml)$/i.exec(order[i]);
+            if (!mt) { continue; }
+            var baseName = mt[2] + ".rels";
+            var text = readText(relsFolder + "\\" + baseName);
+            if (!text) { continue; }
+            var re3 = /Target="([^"]+)"/gi, mm;
+            while ((mm = re3.exec(text)) !== null) {
+                var tg = mm[1];
+                if (tg.indexOf("media/") < 0) { continue; }
+                var target = tg.replace(/\\/g, "/").replace(/^\.\.\//, "");
+                if (target.substring(0, 6) === "media/") { target = "ppt/" + target; }
+                var fileName = target.substring(target.lastIndexOf("/") + 1);
+                var key = "ppt/media/" + fileName;
+                var page = String(i + 1);
+                if (!map[key]) { map[key] = page; }
+                else if (map[key].indexOf(page) < 0) { map[key] = map[key] + ", " + page; }
+            }
+        }
+    } catch (e) { }
+    return map;
+}
+
+// ---------- 渲染 ----------
+function render() {
+    var grid = $("grid");
+    if (rows.length === 0) {
+        grid.innerHTML = "<div class='empty'>把 PPTX 加进来后，这里会显示里面的视频（可直接预览播放）</div>";
+        updateCount();
+        return;
+    }
+    var html = "";
+    for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        var meta = r.kind + (r.pages ? " · 第 " + r.pages + " 页" : " · 未引用");
+        var thumb;
+        if (r.kind === "视频") {
+            thumb = "<video preload='metadata' muted data-src='" + r.src + "'></video>";
+        } else {
+            thumb = "<div class='audioico'>&#9835;</div>";
+        }
+        html += "<div class='card'>" +
+                  "<div class='thumb'>" + thumb + "<span class='badge'>" + fmtSize(r.size) + "</span></div>" +
+                  "<div class='title' title='" + r.name + "'>" + r.name + "</div>" +
+                  "<div class='meta'>" + meta + "</div>" +
+                  "<div class='meta2' title='" + r.ppt + "'>来自 " + r.ppt + "</div>" +
+                  "<label class='cb'><input type='checkbox' id='cb" + r.id + "'" + (r.sel ? " checked" : "") +
+                     " onclick='toggleSel(" + r.id + ")'> 提取</label>" +
+                  "<div class='btns'>" +
+                     "<button onclick='playRow(" + r.id + ")'>▶ 播放</button>" +
+                     "<button onclick='revealRow(" + r.id + ")'>打开位置</button>" +
+                  "</div>" +
+                "</div>";
+    }
+    grid.innerHTML = html;
+    fixVideoSources();
+    updateCount();
+}
+
+function fixVideoSources() {
+    var vs = document.getElementsByTagName("video");
+    for (var i = 0; i < vs.length; i++) {
+        var v = vs[i];
+        var raw = v.getAttribute("data-src");
+        if (!raw) { continue; }
+        v.src = "file:///" + encodeURI(String(raw).replace(/\\/g, "/"));
+        try {
+            v.addEventListener("loadedmetadata", function () {
+                try { this.currentTime = 0.2; } catch (e) { }
+            }, false);
+        } catch (e) { }
+    }
+}
+
+function getRow(id) {
+    for (var i = 0; i < rows.length; i++) { if (rows[i].id === id) { return rows[i]; } }
+    return null;
+}
+
+function toggleSel(id) {
+    var r = getRow(id);
+    if (!r) { return; }
+    r.sel = $("cb" + id).checked;
+    updateCount();
+}
+
+function updateCount() {
+    var sel = 0;
+    for (var i = 0; i < rows.length; i++) { if (rows[i].sel) { sel++; } }
+    $("countText").innerText = "共 " + rows.length + " 个媒体，已勾 " + sel + " 个";
+}
+
+function selAll()      { for (var i = 0; i < rows.length; i++) { rows[i].sel = true;  $("cb" + rows[i].id).checked = true; } updateCount(); }
+function selNone()     { for (var i = 0; i < rows.length; i++) { rows[i].sel = false; $("cb" + rows[i].id).checked = false; } updateCount(); }
+function selVideoOnly(){ for (var i = 0; i < rows.length; i++) { rows[i].sel = (rows[i].kind === "视频"); $("cb" + rows[i].id).checked = rows[i].sel; } updateCount(); }
+
+// ---------- 播放 / 定位 ----------
+function playRow(id) {
+    var r = getRow(id);
+    if (!r) { return; }
+    try { ws.Run("\"" + r.src + "\"", 1, false); }
+    catch (e) { alert("无法打开：" + r.src); }
+}
+
+function revealRow(id) {
+    var r = getRow(id);
+    if (!r) { return; }
+    try { ws.Run("explorer.exe /select,\"" + r.src + "\"", 1, false); } catch (e) { }
+}
+
+// ---------- 提取 ----------
+function pickOut() {
+    var f = sa.BrowseForFolder(0, "选择视频保存位置", 0, "");
+    if (!f) { return; }
+    try { $("txtOut").value = f.Self.Path; } catch (e) { }
+}
+
+function uniquePath(p) {
+    if (!fso.FileExists(p)) { return p; }
+    var dir = fso.GetParentFolderName(p);
+    var base = fso.GetBaseName(p);
+    var ext = fso.GetExtensionName(p);
+    var n = 2;
+    while (true) {
+        var cand = dir + "\\" + base + "_" + n + (ext ? "." + ext : "");
+        if (!fso.FileExists(cand)) { return cand; }
+        n++;
+        if (n > 999) { return dir + "\\" + base + "_" + (new Date()).getTime() + (ext ? "." + ext : ""); }
+    }
+}
+
+function doExtract() {
+    var outDir = $("txtOut").value;
+    if (!outDir) { alert("请先选择保存文件夹。"); return; }
+    if (!fso.FolderExists(outDir)) { fso.CreateFolder(outDir); }
+
+    var sel = [];
+    for (var i = 0; i < rows.length; i++) { if (rows[i].sel) { sel.push(rows[i]); } }
+    if (sel.length === 0) { alert("请先在卡片上勾选「提取」。"); return; }
+
+    var mode = $("cmbNaming").value;
+    var ok = 0, fail = 0, bytes = 0;
+    for (var j = 0; j < sel.length; j++) {
+        var r = sel[j];
+        setStatus("正在提取 (" + (j + 1) + "/" + sel.length + ")：" + r.name);
+        try {
+            var base = safeName(fso.GetBaseName(r.name));
+            var ext = fso.GetExtensionName(r.name);
+            if (!ext) { ext = "mp4"; }
+            var outName;
+            var page = r.pages ? "p" + String(r.pages).split(",")[0].replace(/[^0-9]/g, "") : "";
+            if (mode === "0") { outName = base + "." + ext; }
+            else if (mode === "1") { outName = safeName(r.ppt) + "_" + base + "." + ext; }
+            else { outName = safeName(r.ppt) + "_" + (page ? page + "_" : "") + base + "." + ext; }
+
+            var dest = uniquePath(outDir + "\\" + outName);
+            fso.CopyFile(r.src, dest, true);
+
+            bytes += fso.GetFile(dest).Size;
+            ok++;
+            log("extract ok -> " + dest);
+        } catch (e) {
+            fail++;
+            log("extract FAIL -> " + r.name + " : " + errText(e));
+        }
+    }
+
+    removeSourceCopies();
+    var msg = "完成：成功 " + ok + " 个，失败 " + fail + " 个，共 " + fmtSize(bytes) + "\n保存位置：" + outDir + "\n（临时副本已删除）";
+    setStatus("提取完成：成功 " + ok + " 个，失败 " + fail + " 个，临时副本已删除。");
+    alert(msg);
+
+    if ($("chkOpenFolder").checked) {
+        try { ws.Run("explorer.exe \"" + outDir + "\"", 1, false); } catch (e) { }
+    }
+}
+
+function rescan() {
+    var p = $("txtSource").value;
+    if (!p) { return; }
+    if (fso.FolderExists(p)) { scanFolder(p); }
+    else if (fso.FileExists(p)) { scanErrors = []; logClear(); addPptxAsync(p, false, null); }
+}
+
+function cleanup() {
+    try { if (fso.FolderExists(sessionDir)) { fso.DeleteFolder(sessionDir, true); } } catch (e) { }
+}
+</script>
+</head>
+
+<body onload="init()" onbeforeunload="cleanup()">
+<div class="wrap">
+  <h1>PPTX 视频提取器 <span style="font-size:12px;font-weight:400;color:#84909F">v1.4.10</span></h1>
+  <div class="sub">无需 PowerShell / 无需 Python：Windows 自带的 mshta.exe 直接运行，视频可直接在卡片上预览播放</div>
+
+  <div class="panel" style="padding:9px 12px">
+    <div class="row">
+      <span class="hint">从 .pptx 里提取内嵌的视频 / 音频（文件本质是 ZIP，媒体在 ppt\media\）。完全离线运行，不联网。</span>
+      <button onclick="showAbout()" style="margin-left:auto">关于</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <input type="text" id="txtSource" readonly placeholder="还没选择 PowerPoint 文件">
+      <button onclick="pickFile()">添加 PPTX</button>
+      <button onclick="pickFolder()">选择文件夹</button>
+      <button onclick="rescan()">重新扫描</button>
+      <input type="file" id="fileDlg" accept=".pptx,.pptm,.ppsx,.ppsm" onchange="fileDlgChanged()">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button onclick="selAll()">全选</button>
+      <button onclick="selNone()">全不选</button>
+      <button onclick="selVideoOnly()">只选视频</button>
+      <span id="countText" class="status" style="margin-left:10px">共 0 个媒体</span>
+    </div>
+  </div>
+
+  <div id="grid"></div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="row" style="margin-bottom:6px">
+      <span class="loghead">诊断日志</span>
+      <span class="hint">扫描的每一步都会打印在这里，扫不出东西时请把它发给技术支持</span>
+      <button onclick="copyLog()" style="margin-left:auto">复制日志</button>
+      <button onclick="logClear()">清空</button>
+    </div>
+    <pre id="logBox" class="logbox">（暂无日志）</pre>
+    <div class="hint" style="margin-top:6px">
+      日志同时写入文件：<span id="logPath">（初始化中…）</span>
+      <button onclick="openLogFile()" style="height:22px;padding:0 8px;font-size:11px;margin-left:6px">打开日志文件</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <span style="font-size:12px">保存到：</span>
+      <input type="text" id="txtOut" placeholder="选择输出文件夹">
+      <button onclick="pickOut()">浏览...</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <span style="font-size:12px">文件命名：</span>
+      <select id="cmbNaming">
+        <option value="2" selected>PPT名_页码_文件名</option>
+        <option value="1">PPT名_文件名</option>
+        <option value="0">原文件名</option>
+      </select>
+      <label class="cb" style="margin-left:14px"><input type="checkbox" id="chkOpenFolder" checked> 完成后打开文件夹</label>
+      <button class="primary" onclick="doExtract()" style="margin-left:auto">提取选中项</button>
+    </div>
+  </div>
+
+  <div class="row">
+    <span id="statusText" class="status">正在初始化…</span>
+  </div>
+  <div class="hint">提示：卡片上的播放器可以直接点开预览；「▶ 播放」用系统默认播放器打开原文件。</div>
+</div>
+</body>
+</html>

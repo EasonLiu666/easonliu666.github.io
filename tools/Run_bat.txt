@@ -1,0 +1,141 @@
+@echo off
+rem ==============================================================
+rem  PPTX Video Extractor - launcher for the PowerShell GUI
+rem  Double-click this file, or drag .pptx files onto it.
+rem
+rem  The console window is hidden (not minimized): on the first
+rem  call this .bat hands over to Run-Hidden.vbs, which starts the
+rem  real work with SW_HIDE, then this window closes at once.
+rem  Everything here is plain ASCII: no codepage issues.
+rem ==============================================================
+setlocal enabledelayedexpansion
+
+set "PSCRIPT=%~dp0PPTXVideoExtractor.ps1"
+set "HTA=%~dp0PPTXVideoExtractor.hta"
+set "VBS=%~dp0Run-Hidden.vbs"
+set "LOG=%TEMP%\pptx-extractor-run.log"
+
+rem ---- hidden mode marker: set by Run-Hidden.vbs ----------------
+rem When we were started by wscript with SW_HIDE, go straight to work.
+if defined PPTXVIDEOEXTRACTOR_HIDDEN goto :real_start
+
+:maybe_relaunch
+if exist "%VBS%" goto :relaunch
+rem No VBS available (should not happen) - just run it the old way.
+goto :real_start
+
+rem Hand over to wscript.exe, which is a console-less host: launching it
+rem never flashes a window, and it starts Run.bat again with SW_HIDE.
+rem A shift loop (not "for %%A in (%*)") is used on purpose: %* would
+refuse to split a path that contains & or other cmd metacharacters.
+:relaunch
+set "FWD="
+:relaunch_args
+if "%~1"=="" goto :relaunch_go
+set "FWD=!FWD! "%~1""
+shift
+goto :relaunch_args
+:relaunch_go
+rem The space before !FWD! matters: without it Windows would read
+rem "script.vbs""D:\a.pptx"" as a single argument. A trailing space
+rem when FWD is empty is harmless.
+start "" wscript.exe "%VBS%" !FWD!
+exit /b 0
+
+:real_start
+if not exist "%PSCRIPT%" goto :no_ps1
+
+where powershell >nul 2>nul
+if errorlevel 1 goto :nops
+
+rem /L = ONLY the "Extracted videos" list window, without the main window.
+rem The tray uses this when you double-click its icon - the user asked for
+rem "go straight to the list, skip the main window".
+rem This must come BEFORE the %~1 check below, otherwise /L would be
+rem treated as a path to open.
+if /i "%~1"=="/L" (
+    powershell.exe -NoProfile -NoLogo -STA -ExecutionPolicy Bypass -File "%PSCRIPT%" -OnlyList
+    set "RC=!ERRORLEVEL!"
+    call :log "powershell (/L) exit=!RC!"
+    if not "!RC!"=="0" goto :fallback
+    goto :done
+)
+
+rem Pass the dragged file explicitly quoted; %* can be split/cut by cmd.exe
+if "%~1"=="" (
+    powershell.exe -NoProfile -NoLogo -STA -ExecutionPolicy Bypass -File "%PSCRIPT%"
+) else (
+    powershell.exe -NoProfile -NoLogo -STA -ExecutionPolicy Bypass -File "%PSCRIPT%" "%~1"
+)
+rem Record the exit code: the main window runs with a hidden console,
+rem so if it fails to start, this log line is the only trace left behind.
+set "RC=!ERRORLEVEL!"
+call :log "powershell exit=!RC!  args=[%~1]"
+if not "!RC!"=="0" goto :fallback
+goto :done
+
+:nops
+call :log "powershell.exe not found - falling back to the HTA version."
+goto :fallback
+
+:fallback
+call :log "PowerShell version failed - falling back to the HTA version"
+if not exist "%HTA%" goto :no_hta
+start "" mshta.exe "%HTA%"
+goto :done
+
+:done
+endlocal
+exit /b 0
+
+rem ==============================================================
+rem  error paths
+rem ==============================================================
+
+:no_ps1
+call :log "ERROR: PPTXVideoExtractor.ps1 is missing."
+call :say "ERROR: cannot find PPTXVideoExtractor.ps1" "Keep this .bat and the .ps1 in the same folder."
+call :waitkey
+endlocal
+exit /b 1
+
+:no_hta
+call :log "ERROR: PPTXVideoExtractor.hta is missing."
+call :say "ERROR: cannot find PPTXVideoExtractor.hta" "Keep this .bat and the .hta in the same folder."
+call :waitkey
+endlocal
+exit /b 1
+
+rem ==============================================================
+rem  helpers
+rem  IMPORTANT: inside a "call :label" the %* variable still belongs
+rem  to the .bat itself, so sub-routines must use %1 / %2 instead.
+rem ==============================================================
+
+rem :say <line1> [line2] - show a message. In hidden mode a cmd "echo"
+rem is invisible, so route it through the VBS message box instead.
+:say
+if defined PPTXVIDEOEXTRACTOR_HIDDEN (
+    if exist "%VBS%" (
+        if not "%~2"=="" (
+            start "" wscript.exe "%VBS%" /msg "%~1" "%~2"
+        ) else (
+            start "" wscript.exe "%VBS%" /msg "%~1"
+        )
+        exit /b 0
+    )
+)
+echo %~1
+if not "%~2"=="" echo %~2
+goto :eof
+
+rem :log <text> - always append to a log file, hidden or not
+:log
+>>"%LOG%" echo [%DATE% %TIME%] %~1
+goto :eof
+
+rem :waitkey - never pause in hidden mode, it would hang invisibly
+:waitkey
+if defined PPTXVIDEOEXTRACTOR_HIDDEN goto :eof
+pause
+goto :eof

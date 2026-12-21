@@ -1,0 +1,108 @@
+' PPTX Video Extractor - hidden launcher / message box for Run.bat
+'
+' Normal mode (no arguments or file arguments only):
+'   runs Run.bat with a completely hidden console window
+'   (WScript.Shell.Run window style 0 = SW_HIDE, not minimized),
+'   so no black cmd box is left behind the GUI.
+'
+' Message mode (first argument is /msg):
+'   shows a MsgBox with the remaining arguments as the text.
+'   Run.bat uses this because "echo" in a hidden window is invisible.
+'
+' Plain ASCII on purpose: no codepage problems in wscript.
+Option Explicit
+
+Dim fso, sh, here, bat, cmd, i, a, q
+
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set sh = CreateObject("WScript.Shell")
+
+here = fso.GetParentFolderName(WScript.ScriptFullName)
+
+' ---- message box mode ------------------------------------------
+If WScript.Arguments.Count > 0 Then
+    If LCase(WScript.Arguments(0)) = "/msg" Then
+        Dim msg
+        msg = ""
+        For i = 1 To WScript.Arguments.Count - 1
+            If msg <> "" Then msg = msg & vbCrLf
+            msg = msg & Replace(WScript.Arguments(i), """", "")
+        Next
+        MsgBox msg, vbExclamation, "PPTX Video Extractor"
+        WScript.Quit 0
+    End If
+End If
+
+' ---- hidden launch mode -----------------------------------------
+bat = here & "\Run.bat"
+
+If Not fso.FileExists(bat) Then
+    MsgBox "Cannot find:" & vbCrLf & bat, vbExclamation, "PPTX Video Extractor"
+    WScript.Quit 1
+End If
+
+sh.CurrentDirectory = here
+
+' The marker tells Run.bat it is already running inside a hidden
+' window, so it must NOT hand over to this script again.
+Dim env
+Set env = sh.Environment("PROCESS")
+env("PPTXVIDEOEXTRACTOR_HIDDEN") = "1"
+
+' Build the argument list. Each path is explicitly quoted so names with
+' spaces or & survive intact. Stays empty when there are no arguments.
+Dim args
+args = ""
+For i = 0 To WScript.Arguments.Count - 1
+    a = Replace(WScript.Arguments(i), """", "")
+    If args <> "" Then args = args & " "
+    args = args & """" & a & """"
+Next
+
+' Run the batch through cmd.exe.
+'
+' NOTE on quoting: everything after "/c" is parsed by a special cmd rule.
+' If it starts with a quote and is not one of the "preserve everything"
+' cases, cmd strips the FIRST and the LAST quote character. So we add one
+' extra quote on each side and let cmd eat those:
+'
+'   no args :  cmd.exe /d /c ""C:\...\Run.bat""
+'              cmd strips the outer pair -> "C:\...\Run.bat"   (runs fine)
+'   2 args  :  cmd.exe /d /c ""C:\...\Run.bat" "D:\a.pptx" "D:\b.pptx""
+'              cmd strips the outer pair -> "C:\...\Run.bat" "D:\a.pptx" ...
+'
+' Build the command line WITHOUT counting quote characters by hand.
+'
+' Why: in VBScript a quote inside a string is written as two quotes, so
+' "one quote" is """" (4 chars) and "two quotes" is """"" (6 chars).
+' Hand-counting those is miserable and easy to get wrong - an odd number
+' of quotes gives "unterminated string constant" (800A0409) at compile time.
+' Chr(34) removes the whole problem: it is simply "the quote character".
+'
+' Quoting rule on the cmd side: everything after "/c" is parsed by a
+' special rule. If it starts with a quote and is not one of the
+' "preserve everything" cases, cmd strips the FIRST and the LAST quote
+' character. So we deliberately add an extra pair and let cmd eat it:
+'
+'   no args :  cmd.exe /d /c ""C:\...\Run.bat""
+'              cmd strips the outer pair -> "C:\...\Run.bat"  (runs fine)
+'   2 args  :  cmd.exe /d /c ""C:\...\Run.bat" "D:\a.pptx" "D:\b.pptx""
+'              cmd strips the outer pair -> "C:\...\Run.bat" "D:\a.pptx" ...
+'
+' /d skips AutoRun commands, /c runs then closes.
+'
+' NOTE: cmd and q are already declared on the
+' "Dim fso, sh, here, bat, cmd, i, a, q" line above. With Option Explicit
+' on, a second "Dim cmd" raises "name redefined" (800A0411) at compile time,
+' so they must NOT be repeated here.
+q = Chr(34)
+If args <> "" Then
+    cmd = "cmd.exe /d /c " & q & q & bat & q & " " & args & q
+Else
+    cmd = "cmd.exe /d /c " & q & q & bat & q & q
+End If
+
+' 0 = hidden window, False = do not wait
+sh.Run cmd, 0, False
+
+WScript.Quit 0

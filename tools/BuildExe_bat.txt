@@ -1,0 +1,91 @@
+@echo off
+setlocal enabledelayedexpansion
+
+REM ============================================================================
+REM  Guard_Light - build Guard_Light.exe with the built-in .NET compiler.
+REM
+REM  Usage:  BuildExe.bat [/nopause]
+REM
+REM  ASCII-ONLY on purpose: cmd.exe decodes .bat as the OEM code page (936 on
+REM  Chinese Windows). Non-ASCII text turns into garbage commands.
+REM
+REM  Every stage prints a number, and compiler output goes to build.log.
+REM  If the window sits at some stage you can tell exactly where it stopped.
+REM ============================================================================
+
+cd /d "%~dp0"
+
+set "LOG=%~dp0build.log"
+set "NOPAUSE="
+if /i "%~1"=="/nopause" set "NOPAUSE=1"
+
+echo ==== build %DATE% %TIME% ====> "%LOG%"
+
+echo [1/4] locate csc.exe
+set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+if not exist "%CSC%" goto :no_csc
+echo       %CSC%
+
+echo [2/4] check manifest
+if not exist "Guard_Light.manifest" goto :no_manifest
+
+echo [3/4] stop a running instance (the file is locked otherwise)
+tasklist /nh /fi "imagename eq Guard_Light.exe" 2>nul | find /i "Guard_Light.exe" >nul
+if errorlevel 1 goto :compile
+echo       closing Guard_Light.exe
+taskkill /f /im Guard_Light.exe >nul 2>&1
+ping 127.0.0.1 -n 2 >nul
+
+:compile
+echo [4/4] compiling (this takes 1-3 seconds)
+if exist "Guard_Light.ico" goto :compile_icons
+
+echo       no icon file, building without icons
+"%CSC%" /nologo /optimize+ /codepage:65001 /langversion:5 /warn:4 /target:winexe /win32manifest:"Guard_Light.manifest" /out:"Guard_Light.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll Guard_Light.cs >> "%LOG%" 2>&1
+goto :check
+
+:compile_icons
+"%CSC%" /nologo /optimize+ /codepage:65001 /langversion:5 /warn:4 /target:winexe /out:"Guard_Light.exe" /win32icon:"Guard_Light.ico" /win32manifest:"Guard_Light.manifest" /resource:"Guard_Light.ico","Guard_Light.on.ico" /resource:"Guard_Light_off.ico","Guard_Light.off.ico" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll Guard_Light.cs >> "%LOG%" 2>&1
+
+:check
+if errorlevel 1 goto :build_failed
+
+echo.
+echo [OK] built: %CD%\Guard_Light.exe
+for %%F in ("Guard_Light.exe") do echo       %%~zF bytes  %%~tF
+goto :done
+
+:no_csc
+echo.
+echo [ERROR] csc.exe not found. Use StartGuard.bat (PowerShell version) instead.
+echo [ERROR] csc.exe not found.>> "%LOG%"
+goto :fail
+
+:no_manifest
+echo.
+echo [ERROR] Guard_Light.manifest is missing - the exe would not start correctly.
+echo [ERROR] manifest missing>> "%LOG%"
+goto :fail
+
+:build_failed
+echo.
+echo [ERROR] build failed. Compiler output:
+echo ----------------------------------------
+type "%LOG%"
+echo ----------------------------------------
+goto :fail
+
+:fail
+echo.
+echo Log file: %LOG%
+if not defined NOPAUSE pause
+exit /b 1
+
+:done
+if not defined NOPAUSE (
+    echo.
+    echo Press any key to close this window.
+    pause >nul
+)
+exit /b 0

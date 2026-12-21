@@ -1,0 +1,42 @@
+﻿# =====================================================================
+#  PPTX 视频提取器 - 版本与作者信息（唯一数据源）
+#  三个界面（托盘版 / WPF 版 / HTA 版）都读取这里，改版本号只改这一处。
+#  用点加载的方式引入，保证不依赖脚本执行顺序。
+# =====================================================================
+
+$script:AppName    = 'PPTX 视频提取器'
+$script:AppVersion = '1.4.10'
+$script:AppAuthor  = 'YongYuan_AC'
+$script:AppSite    = '本地自用工具，无联网行为'
+$script:AppSince   = '2026'
+
+# =====================================================================
+#  音视频扩展名清单（唯一数据源）
+#  托盘版用它决定「从 pptx 里提取什么」，图形版的已提取列表用它决定
+#  「列表里显示什么」。两边必须是同一份 —— 以前各写一份，图形版少了
+#  7 个后缀（.rmvb / .rm / .ogv / .m2ts / .swf / .oga / .aiff），
+#  表现就是「托盘明明提取到了，列表里却看不见」，很难查。
+# =====================================================================
+$script:VideoExt = @(
+    '.mp4', '.m4v', '.mov', '.wmv', '.avi', '.mpg', '.mpeg', '.mkv',
+    '.webm', '.flv', '.asf', '.rmvb', '.rm', '.3gp', '.ogv', '.ts',
+    '.m2ts', '.swf'
+)
+$script:AudioExt = @(
+    '.mp3', '.wav', '.wma', '.m4a', '.aac', '.flac', '.ogg', '.oga',
+    '.opus', '.aiff'
+)
+
+# 供界面直接显示的一行版本串
+$script:AppVersionText = ('版本 ' + $script:AppVersion + '  ·  ' + $script:AppAuthor)
+
+function Get-AppInfo {
+    return [PSCustomObject]@{
+        Name    = $script:AppName
+        Version = $script:AppVersion
+        Author  = $script:AppAuthor
+        Since   = $script:AppSince
+        Site    = $script:AppSite
+        Title   = $script:AppName + '  v' + $script:AppVersion
+    }
+}

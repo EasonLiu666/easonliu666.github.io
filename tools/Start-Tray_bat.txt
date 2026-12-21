@@ -1,0 +1,70 @@
+@echo off
+rem ======================================================================
+rem  PPTX Video Extractor - tray launcher
+rem  Double-click to start the background tray app.
+rem  Arguments:
+rem    (none)          start the tray app
+rem    /autostart on   enable run-at-logon (HKCU Run, no admin needed)
+rem    /autostart off  disable run-at-logon
+rem    /stop           stop the running tray app
+rem ======================================================================
+setlocal
+set "PS1=%~dp0PPTXTray.ps1"
+set "VBS=%~dp0Start-Tray-Hidden.vbs"
+
+if /i "%~1"=="/autostart" goto :autostart
+if /i "%~1"=="/stop" goto :stop
+
+if not exist "%PS1%" (
+    echo ERROR: cannot find %PS1%
+    pause
+    exit /b 1
+)
+
+where powershell >nul 2>nul
+if errorlevel 1 (
+    echo powershell.exe is not available on this machine.
+    echo Please use PPTXVideoExtractor.hta instead.
+    pause
+    exit /b 1
+)
+
+echo Starting PPTX Video Extractor (tray)...
+echo - double-click the tray icon to see extracted videos
+echo - right-click the tray icon for settings
+rem Launch through wscript so no console window ever appears.
+rem If the VBS is missing (e.g. removed by antivirus) fall back to a
+rem direct launch - the PowerShell script hides its own console window
+rem anyway, so the fallback is still windowless in practice.
+if exist "%VBS%" (
+    start "" wscript.exe "%VBS%"
+) else (
+    start "" powershell.exe -NoProfile -NoLogo -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "%PS1%"
+)
+timeout /t 2 >nul
+exit /b 0
+
+:autostart
+if /i "%~2"=="on" (
+    if not exist "%VBS%" (
+        echo ERROR: cannot find %VBS%
+        pause
+        exit /b 1
+    )
+    reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "PPTXVideoExtractorTray" /t REG_SZ /d "wscript.exe \"%VBS%\"" /f >nul
+    echo Auto-start enabled.
+) else (
+    reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "PPTXVideoExtractorTray" /f >nul 2>nul
+    echo Auto-start disabled.
+)
+pause
+exit /b 0
+
+:stop
+echo Stopping the tray app...
+rem Uses the pid file written by the tray app - reliable even when several
+rem powershell.exe processes exist.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$f = Join-Path $env:LOCALAPPDATA 'PPTXVideoExtractor\tray.pid'; if (Test-Path -LiteralPath $f) { $id = 0; try { $id = [int]@(Get-Content -LiteralPath $f)[0] } catch { $id = 0 }; if ($id -gt 0) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue; Write-Output ('stopped pid ' + $id) } ; Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } else { Write-Output 'no pid file (tray not running?)' }"
+echo Done.
+pause
+exit /b 0

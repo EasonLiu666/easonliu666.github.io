@@ -1,0 +1,17 @@
+' PPTX Video Extractor - hidden launcher for the tray version
+' Plain ASCII on purpose: no codepage problems in wscript/cscript.
+Dim fso, sh, here, ps1
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set sh = CreateObject("WScript.Shell")
+here = fso.GetParentFolderName(WScript.ScriptFullName)
+ps1 = here & "\PPTXTray.ps1"
+If Not fso.FileExists(ps1) Then
+    ' Fail loudly instead of silently: a quiet exit here looks exactly
+    ' like "nothing happened", which sends people hunting for the cause.
+    MsgBox "Cannot find PPTXTray.ps1 next to this script:" & vbCrLf & here, _
+           vbExclamation, "PPTX Video Extractor"
+    WScript.Quit 1
+End If
+sh.CurrentDirectory = here
+sh.Run "powershell.exe -NoProfile -NoLogo -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & ps1 & """", 0, False
+WScript.Quit 0

@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Windows 工具下载 · PPTX 视频提取器 / Guard_Light / ScreenLight</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px 20px 60px;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    background: #f7f7f5; color: #2c2c2a; line-height: 1.6;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 500; margin: 0 0 6px; }
+  .sub { font-size: 13px; color: #5f5e5a; margin: 0 0 20px; }
+  .stats { display: flex; gap: 12px; margin-bottom: 14px; }
+  .stats div {
+    flex: 1; background: #fff; border: 1px solid #e5e4e0; border-radius: 12px;
+    padding: 12px 14px; text-align: center;
+  }
+  .stats b { display: block; font-size: 20px; font-weight: 500; color: #185fa5; }
+  .stats span { font-size: 12px; color: #5f5e5a; }
+  .note { font-size: 12px; color: #854f0b; margin: 0 0 24px; min-height: 18px; }
+  .note.err { color: #a32d2d; }
+  section { margin-bottom: 32px; }
+  h2 { font-size: 16px; font-weight: 500; margin: 0 0 2px; }
+  .h2sub { font-size: 13px; color: #5f5e5a; margin: 0 0 14px; }
+  .all {
+    display: block; background: #e6f1fb; border: 1px solid #85b7eb; border-radius: 12px;
+    padding: 14px 20px; margin-bottom: 12px; text-decoration: none; color: #0c447c;
+  }
+  .all strong { font-weight: 500; font-size: 15px; }
+  .all em { display: block; font-style: normal; font-size: 13px; color: #185fa5; }
+  .legacy {
+    display: block; background: #f1efe8; border: 1px solid #d3d1c7; border-radius: 12px;
+    padding: 12px 20px; margin-bottom: 12px; text-decoration: none; color: #444441;
+  }
+  .legacy strong { font-weight: 500; font-size: 14px; }
+  .legacy em { display: block; font-style: normal; font-size: 12px; color: #5f5e5a; }
+  .alt {
+    display: block; background: #fff; border: 1px dashed #b4b2a9; border-radius: 12px;
+    padding: 12px 20px; margin-top: 12px; text-decoration: none; color: #444441;
+  }
+  .alt strong { font-weight: 500; font-size: 14px; }
+  .alt em { display: block; font-style: normal; font-size: 12px; color: #5f5e5a; }
+  .list { background: #fff; border: 1px solid #e5e4e0; border-radius: 12px; overflow: hidden; }
+  .row {
+    display: grid; grid-template-columns: 1fr auto 56px; gap: 4px 12px;
+    padding: 12px 16px; text-decoration: none; color: inherit;
+    border-bottom: 1px solid #f0efeb;
+  }
+  .row:last-child { border-bottom: 0; }
+  .row:hover { background: #faf9f6; }
+  .name { font-size: 13px; font-weight: 500; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .desc { grid-column: 1; font-size: 12px; color: #5f5e5a; }
+  .size { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: 12px; color: #888780; }
+  .dl { grid-column: 3; grid-row: 1 / span 2; align-self: center; text-align: center; font-size: 12px; color: #185fa5; }
+  .tips {
+    margin-top: 12px; background: #fff; border: 1px solid #e5e4e0; border-radius: 12px; padding: 14px 20px;
+    font-size: 13px; color: #444441;
+  }
+  .tips h3 { font-size: 13px; font-weight: 500; margin: 0 0 6px; color: #2c2c2a; }
+  .tips ol { margin: 0; padding-left: 20px; }
+  .tips li { margin-bottom: 4px; }
+  code { background: #f1efe8; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Windows 工具下载</h1>
+  <p class="sub">共 30 个文件 · 1.1 MB · 免登录下载，零依赖免安装</p>
+
+  <div class="stats">
+    <div><b id="s-total">—</b><span>累计下载次数</span></div>
+    <div><b id="s-today">—</b><span>今日下载</span></div>
+    <div><b id="s-mine">—</b><span>你下载过</span></div>
+  </div>
+  <p class="note" id="note">正在读取下载统计…</p>
+
+  <section>
+    <h2>PPTX 视频提取器</h2>
+    <p class="h2sub">从 .pptx 抽出嵌入的视频 · v1.4.10，绿色免安装 / 托盘常驻 · 零依赖</p>
+    <a class="all" href="#" data-zip="PPTXVideoExtractor.zip" data-files='["README.txt", "Run.bat", "Start-Tray.bat", "PPTXVideoExtractor.ps1", "PPTXTray.ps1", "PPTXVideoExtractor.hta", "Run-Hidden.vbs", "Start-Tray-Hidden.vbs", "AppInfo.ps1", "PPTXVideoExtractor.ico", "Cleanup-Stale.bat", "Toast-Test.bat", "Toast-Test.ps1"]'>
+      <strong>打包下载全部 · 13 个文件（约 409.5 KB）</strong>
+      <em>在浏览器里现打成 PPTXVideoExtractor.zip，解压即得整个 PPTXVideoExtractor 文件夹，文件名已还原</em>
+    </a>
+    <div class="list">
+      <a class="row" href="README_txt.txt?v=1797868673" data-file="README.txt">
+        <span class="name">README.txt</span>
+        <span class="desc">完整使用说明（面向使用者，先看这个）<span data-cnt="README.txt"></span></span>
+        <span class="size">24.5 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Run_bat.txt?v=1797868673" data-file="Run.bat">
+        <span class="name">Run.bat</span>
+        <span class="desc">图形界面版启动器（推荐入口，全程无黑窗口，可把 .pptx 拖上去）<span data-cnt="Run.bat"></span></span>
+        <span class="size">4.5 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Start-Tray_bat.txt?v=1797868673" data-file="Start-Tray.bat">
+        <span class="name">Start-Tray.bat</span>
+        <span class="desc">托盘常驻版：开机自启 + 自动提取 + 自动清缓存；/autostart on|off、/stop<span data-cnt="Start-Tray.bat"></span></span>
+        <span class="size">2.6 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="PPTXVideoExtractor_ps1.txt?v=1797868673" data-file="PPTXVideoExtractor.ps1">
+        <span class="name">PPTXVideoExtractor.ps1</span>
+        <span class="desc">图形界面版本体（PowerShell + WPF）<span data-cnt="PPTXVideoExtractor.ps1"></span></span>
+        <span class="size">133.9 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="PPTXTray_ps1.txt?v=1797868673" data-file="PPTXTray.ps1">
+        <span class="name">PPTXTray.ps1</span>
+        <span class="desc">托盘常驻版主程序：盯 PowerPoint / WPS，开课件即自动提取<span data-cnt="PPTXTray.ps1"></span></span>
+        <span class="size">113.7 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="PPTXVideoExtractor_hta.txt?v=1797868673" data-file="PPTXVideoExtractor.hta">
+        <span class="name">PPTXVideoExtractor.hta</span>
+        <span class="desc">HTA 备用版，完全不依赖 PowerShell，卡片里可内联播放<span data-cnt="PPTXVideoExtractor.hta"></span></span>
+        <span class="size">49.4 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Run-Hidden_vbs.txt?v=1797868673" data-file="Run-Hidden.vbs">
+        <span class="name">Run-Hidden.vbs</span>
+        <span class="desc">无窗口启动器，Run.bat 靠它把控制台彻底藏掉<span data-cnt="Run-Hidden.vbs"></span></span>
+        <span class="size">4.0 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Start-Tray-Hidden_vbs.txt?v=1797868673" data-file="Start-Tray-Hidden.vbs">
+        <span class="name">Start-Tray-Hidden.vbs</span>
+        <span class="desc">无窗口启动托盘版（开机自启用，不闪黑框）<span data-cnt="Start-Tray-Hidden.vbs"></span></span>
+        <span class="size">823 B</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="AppInfo_ps1.txt?v=1797868673" data-file="AppInfo.ps1">
+        <span class="name">AppInfo.ps1</span>
+        <span class="desc">版本与作者信息 v1.4.10（三个界面共用，改版本号只改这一处）<span data-cnt="AppInfo.ps1"></span></span>
+        <span class="size">1.9 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="PPTXVideoExtractor_ico.txt?v=1797868673" data-file="PPTXVideoExtractor.ico">
+        <span class="name">PPTXVideoExtractor.ico</span>
+        <span class="desc">应用与托盘图标<span data-cnt="PPTXVideoExtractor.ico"></span></span>
+        <span class="size">61.1 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Cleanup-Stale_bat.txt?v=1797868673" data-file="Cleanup-Stale.bat">
+        <span class="name">Cleanup-Stale.bat</span>
+        <span class="desc">排障用：结束残留的旧 pptx 提取进程，平时不需要<span data-cnt="Cleanup-Stale.bat"></span></span>
+        <span class="size">1.5 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Toast-Test_bat.txt?v=1797868673" data-file="Toast-Test.bat">
+        <span class="name">Toast-Test.bat</span>
+        <span class="desc">通知窗自检：弹一条钉屏 45 秒的通知，验证图标区无透明空洞；加 old 参数可对照旧版<span data-cnt="Toast-Test.bat"></span></span>
+        <span class="size">1.2 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Toast-Test_ps1.txt?v=1797868673" data-file="Toast-Test.ps1">
+        <span class="name">Toast-Test.ps1</span>
+        <span class="desc">Toast-Test.bat 的 PowerShell 本体（内联 Show-Toast，A/B 对比用）<span data-cnt="Toast-Test.ps1"></span></span>
+        <span class="size">10.6 KB</span>
+        <span class="dl">下载</span>
+      </a>
+    </div>
+    <a class="alt" href="PPTXVideoExtractor_zip.txt?v=1797868673">
+      <strong>备用直链 · PPTXVideoExtractor.zip（不依赖任何脚本）</strong>
+      <em>下载后把文件名末尾的 <code>.txt</code> 改成 <code>.zip</code> 再解压。任何浏览器、任何网络都能拿到，只是要手动改一下后缀</em>
+    </a>
+
+
+    <div class="tips">
+      <h3>怎么上手</h3>
+      <ol>
+        <li><b>日常推荐：</b>下载 <code>PPTXVideoExtractor.zip</code> 解压，双击 <code>Start-Tray.bat</code> 常驻托盘——PowerPoint / WPS 一打开课件就自动把视频抽出来并弹气泡，关掉课件自动清缓存；托盘菜单里可勾「开机自启」（写 HKCU，不需要管理员）。</li>
+        <li><b>想手动挑文件：</b>双击 <code>Run.bat</code> 打开图形界面（也可以把 .pptx 直接拖到它上面），勾选卡片后点「提取选中项」，同名文件自动追加序号，绝不覆盖。</li>
+        <li><b>PowerShell 被策略禁用：</b>改双击 <code>PPTXVideoExtractor.hta</code>，这一版完全不碰 PowerShell，只用系统自带 mshta.exe + COM。</li>
+        <li><b>千万别直接双击 .ps1：</b>Windows 默认禁止运行脚本，走上面三个 .bat / .hta 入口即可，内部已带 <code>-ExecutionPolicy Bypass</code>，无需改系统设置。</li>
+        <li><b>抽出来的视频放哪：</b>默认存到「原 PPTX 所在文件夹下、与 PPTX 同名的文件夹」，例如 <code>D:\课件\演示文稿1.pptx</code> → <code>D:\课件\演示文稿1\</code>，点「浏览…」可改。</li>
+        <li><b>放心用：</b>程序不碰你的原文件——先复制一份隐藏副本到临时目录再处理，课件正开着也不会冲突，提取完临时副本立即删除。</li>
+        <li><b>托盘好像没反应：</b>看 <code>%LOCALAPPDATA%\PPTXVideoExtractor\tray.log</code>，若写着「检测到已有托盘实例」，双击 <code>Cleanup-Stale.bat</code> 清掉旧进程再重启。</li>
+      </ol>
+    </div>
+  </section>
+
+  <section>
+    <h2>Guard_Light 摄像头守护</h2>
+    <p class="h2sub">摄像头被调用就在屏幕右上角亮一个圆点（颜色/大小可调、可拖动定位）· v1.9.3 合规版：当前用户权限运行、不弹 UAC、无密码、无隐蔽行为，零依赖</p>
+    <a class="all" href="#" data-zip="Guard_Light.zip" data-files='["README.md", "Guard_Light.cs", "BuildExe.bat", "Guard_Light.manifest", "Guard_Light.ico", "Guard_Light_off.ico", "Guard_Light.ps1", "StartGuard.bat", "DeployRun.bat"]'>
+      <strong>打包下载全部 · 9 个文件（约 338.5 KB）</strong>
+      <em>在浏览器里现打成 Guard_Light.zip，解压即得整个 Guard_Light 文件夹，文件名已还原</em>
+    </a>
+    <div class="list">
+      <a class="row" href="README_md.txt?v=1797868673" data-file="README.md">
+        <span class="name">README.md</span>
+        <span class="desc">完整说明：触发规则、绿点设置、部署方式、全部更新记录（很长，建议先看开头的用法）<span data-cnt="README.md"></span></span>
+        <span class="size">184.1 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Guard_Light_cs.txt?v=1797868673" data-file="Guard_Light.cs">
+        <span class="name">Guard_Light.cs</span>
+        <span class="desc">主程序源码（C# 5 语法，编译后是独立 exe；v1.9.0 起为合规版，只保留摄像头提示）<span data-cnt="Guard_Light.cs"></span></span>
+        <span class="size">86.9 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="BuildExe_bat.txt?v=1797868673" data-file="BuildExe.bat">
+        <span class="name">BuildExe.bat</span>
+        <span class="desc">调用系统自带 csc.exe 编译 Guard_Light.exe，自动把图标嵌进去<span data-cnt="BuildExe.bat"></span></span>
+        <span class="size">3.0 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Guard_Light_manifest.txt?v=1797868673" data-file="Guard_Light.manifest">
+        <span class="name">Guard_Light.manifest</span>
+        <span class="desc">编译必需的 UAC 清单：v1.9.0 起为 asInvoker（当前用户权限，不弹 UAC）<span data-cnt="Guard_Light.manifest"></span></span>
+        <span class="size">907 B</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Guard_Light_ico.txt?v=1797868673" data-file="Guard_Light.ico">
+        <span class="name">Guard_Light.ico</span>
+        <span class="desc">应用与托盘图标（检测中，16-128px 多分辨率）<span data-cnt="Guard_Light.ico"></span></span>
+        <span class="size">15.9 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Guard_Light_off_ico.txt?v=1797868673" data-file="Guard_Light_off.ico">
+        <span class="name">Guard_Light_off.ico</span>
+        <span class="desc">托盘图标（检测已停用，置灰 + 红斜杠）<span data-cnt="Guard_Light_off.ico"></span></span>
+        <span class="size">17.2 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="Guard_Light_ps1.txt?v=1797868673" data-file="Guard_Light.ps1">
+        <span class="name">Guard_Light.ps1</span>
+        <span class="desc">免编译保底版（PowerShell，-Test 可测试绿点）<span data-cnt="Guard_Light.ps1"></span></span>
+        <span class="size">25.9 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="StartGuard_bat.txt?v=1797868673" data-file="StartGuard.bat">
+        <span class="name">StartGuard.bat</span>
+        <span class="desc">双击启动 PowerShell 版守护（当前用户权限，不提权）<span data-cnt="StartGuard.bat"></span></span>
+        <span class="size">598 B</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="DeployRun_bat.txt?v=1797868673" data-file="DeployRun.bat">
+        <span class="name">DeployRun.bat</span>
+        <span class="desc">批量部署启动器：把 exe 复制到 &lt;盘符&gt;\guard_light\ 并启动；/find 全盘找已有副本，/nopause 远程用<span data-cnt="DeployRun.bat"></span></span>
+        <span class="size">3.9 KB</span>
+        <span class="dl">下载</span>
+      </a>
+    </div>
+    <a class="alt" href="Guard_Light_zip.txt?v=1797868673">
+      <strong>备用直链 · Guard_Light.zip（不依赖任何脚本）</strong>
+      <em>下载后把文件名末尾的 <code>.txt</code> 改成 <code>.zip</code> 再解压。任何浏览器、任何网络都能拿到，只是要手动改一下后缀</em>
+    </a>
+
+    <a class="legacy" href="CameraGuard_python_legacy_zip.txt?v=1797868673">
+      <strong>Python 旧版归档（不再维护，需装 Python） · 9 个文件</strong>
+      <em>下载后把文件名末尾的 <code>.txt</code> 改成 <code>.zip</code> 再解压。早期 Python 实现，需要目标机装 Python 和依赖，仅作存档</em>
+    </a>
+
+    <div class="tips">
+      <h3>怎么上手</h3>
+      <ol>
+        <li><b>日常推荐：</b>双击 <code>BuildExe.bat</code> 编译出 <code>Guard_Light.exe</code>（图标已内嵌），单独拷到目标机双击就能用。启动即显示主界面，关窗口最小化到托盘继续监控。</li>
+        <li><b>编译不了（没 .NET Framework）：</b>双击 <code>StartGuard.bat</code> 走 PowerShell 版，功能一致，只是没有全局热键。</li>
+        <li><b>v1.9.0 起是合规版（v1.9.1 修好日志无限增长、v1.9.2 圆点可拖动定位）：</b>已移除全部隐蔽与对抗性设计——<b>不要管理员权限</b>（清单 <code>asInvoker</code>，不弹 UAC）、<b>没有密码门</b>、<b>不会自毁文件</b>、不建计划任务、不伪装托盘。开机自启只写 <code>HKCU\Run</code>，当前用户权限。</li>
+        <li><b>批量部署：</b>用 <code>DeployRun.bat</code>——把 exe 复制到 <code>&lt;盘符&gt;\guard_light\</code> 并启动（优先 D:，不可写则系统盘）；目标已有且字节相同就不动，不同则先结束进程再覆盖。加 <code>/find</code> 才全盘搜索已有副本（慢），<code>/nopause</code> 不等待按键（远程/自动化用）。</li>
+        <li><b>监控什么：</b>盯「摄像头被调用」（读系统注册表 <code>CapabilityAccessManager\ConsentStore\webcam</code>，兼容四种记录写法，含 <code>REG_BINARY</code> 的 FILETIME），有程序一占摄像头，屏幕<b>右上角（默认位置，可拖动改）亮一个实心绿色小圆点</b>（摄像头在用就一直亮着，全部结束后 3 秒自动收起），同时写日志。</li>
+        <li><b>没有声音也没有气泡：</b>v1.8.3 起取消提示音，v1.8.5 起连右下角气泡和弹窗也一并删掉，只留绿点这一种提示方式。</li>
+        <li><b>绿点太显眼/看不清：</b>可改颜色和直径（6–40 px）——设置里点<b>颜色</b>挑色、改<b>直径</b>数字框，改完立刻应用到现有圆点并亮 4 秒预览，不用保存也不用重启；配置存注册表 <code>DotColor</code> / <code>DotSize</code>。</li>
+        <li><b>绿点位置可拖动（v1.9.2）：</b>主界面 → 提示方式 → 「预览 / 拖动」亮 8 秒，<b>直接按住屏幕上的圆点拖到想要的位置</b>，松手即保存；「恢复右上角」回默认。拖过一次就记住（重启、换用户仍生效），换分辨率或拔副屏后坐标自动夹回屏幕内。</li>
+        <li><b>想确认绿点正常：</b>主界面点「测试绿点」亮 6 秒，或命令行跑 <code>Guard_Light.exe /test</code>（部署后先用这个验证）。</li>
+        <li><b>EasiCamera 单独开关：</b>主界面取消勾选 <code>EasiCamera.exe</code> 就不再对它提示，其它程序照常监控。</li>
+        <li><b>托盘：</b>悬停显示「Guard_Light —— 摄像头使用提示」，双击回到主界面；右键「显示主界面 / 开启·停止检测 / 退出」，<b>全部无需密码</b>。</li>
+      </ol>
+    </div>
+  </section>
+
+  <section>
+    <h2>ScreenLight 摄像头触发白屏补光</h2>
+    <p class="h2sub">摄像头一被调用就把全部显示器变成白光 · 多分辨率图标 + 简易设置界面（亮度/色温/EasiCamera） · v1.2，零依赖免安装</p>
+    <a class="all" href="#" data-zip="ScreenLight.zip" data-files='["ScreenLight_README.md", "ScreenLight.cs", "ScreenLight.ico", "BuildScreenLight.bat"]'>
+      <strong>打包下载全部 · 4 个文件（约 60.7 KB）</strong>
+      <em>在浏览器里现打成 ScreenLight.zip，解压即得整个 ScreenLight 文件夹，文件名已还原</em>
+    </a>
+    <div class="list">
+      <a class="row" href="ScreenLight_README_md.txt?v=1797868673" data-file="ScreenLight_README.md">
+        <span class="name">ScreenLight_README.md</span>
+        <span class="desc">完整说明：用法、EasiCamera 行为边界、命令行参数（先看这个）<span data-cnt="ScreenLight_README.md"></span></span>
+        <span class="size">5.2 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="ScreenLight_cs.txt?v=1797868673" data-file="ScreenLight.cs">
+        <span class="name">ScreenLight.cs</span>
+        <span class="desc">主程序源码（单文件 C# 5 语法，摄像头触发 + 多屏白光 + 设置界面 + 关闭后抑制）<span data-cnt="ScreenLight.cs"></span></span>
+        <span class="size">37.9 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="ScreenLight_ico.txt?v=1797868673" data-file="ScreenLight.ico">
+        <span class="name">ScreenLight.ico</span>
+        <span class="desc">应用与托盘图标（显示器 + 发光核心，16-128px 六档；编译时必须存在）<span data-cnt="ScreenLight.ico"></span></span>
+        <span class="size">15.7 KB</span>
+        <span class="dl">下载</span>
+      </a>
+      <a class="row" href="BuildScreenLight_bat.txt?v=1797868673" data-file="BuildScreenLight.bat">
+        <span class="name">BuildScreenLight.bat</span>
+        <span class="desc">双击编译出 ScreenLight.exe（用 Windows 自带 csc.exe，图标内嵌），远程可加 /nopause<span data-cnt="BuildScreenLight.bat"></span></span>
+        <span class="size">2.0 KB</span>
+        <span class="dl">下载</span>
+      </a>
+    </div>
+    <a class="alt" href="ScreenLight_zip.txt?v=1797868673">
+      <strong>备用直链 · ScreenLight.zip（不依赖任何脚本）</strong>
+      <em>下载后把文件名末尾的 <code>.txt</code> 改成 <code>.zip</code> 再解压。任何浏览器、任何网络都能拿到，只是要手动改一下后缀</em>
+    </a>
+
+
+    <div class="tips">
+      <h3>怎么上手</h3>
+      <ol>
+        <li><b>做什么：</b>手动双击 <code>ScreenLight.exe</code> 打开设置界面（<b>不会立刻亮白屏</b>）；一旦摄像头被调用，所有显示器才变成白光——录东西时当补光板/干净背景。<b>不写开机自启</b>。</li>
+        <li><b>摄像头触发：</b>程序盯着系统摄像头使用记录（<code>CapabilityAccessManager\ConsentStore\webcam</code>，与 Guard_Light 同一套检测），有程序一占摄像头就把白屏点亮。</li>
+        <li><b>关掉白屏：</b>点右上角「关闭白屏」按钮，或按 <code>Esc</code>／鼠标右键。<b>熄灭后会一直保持熄灭，直到摄像头被释放并再次调用</b>——同一轮摄像头使用期间不会再弹出来。</li>
+        <li><b>设置界面：</b>可勾选「启用检测」/「只响应 EasiCamera」，调亮度(25–100%)、色温(-100~+100)、检测间隔，看摄像头状态与触发日志；还能手动「立即点亮 / 关闭白屏」验证。关窗口=隐藏到托盘，程序继续检测；托盘右键→退出。配置自动存注册表。</li>
+        <li><b>白屏上调亮度/色温：</b>滚轮调亮度 25%–100%，<code>Ctrl</code>+滚轮调色温偏冷↔偏暖；右上角按钮 / <code>Esc</code> / 右键关闭。</li>
+        <li><b>屏蔽 EasiCamera：</b>设置界面勾选「屏蔽 EasiCamera」或用 <code>ScreenLight.exe /blockeasi</code> 启动，EasiCamera 用摄像头就不亮（其它程序照常触发）。注意白屏只是覆盖屏幕内容，<b>不会阻止摄像头工作、不影响 EasiCamera 本身</b>。</li>
+        <li><b>命令行：</b><code>/b:80</code> 初始亮度、<code>/w:20</code> 色温、<code>/poll:800</code> 检测间隔（默认 1200ms）。</li>
+        <li><b>编译：</b>双击 <code>BuildScreenLight.bat</code> 生成 <code>ScreenLight.exe</code>（约 57 KB，图标已内嵌）；必须有 <code>ScreenLight.ico</code>，否则报错中止。用系统自带 .NET Framework 4.x 编译器，无需安装；编译日志在 <code>build.log</code>。</li>
+        <li><b>多屏与息屏：</b>每个显示器各一个全屏置顶窗口，插拔显示器自动重排；运行期间阻止显示器休眠，退出即恢复。</li>
+      </ol>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  var publicConfig = {"endpoint": "https://pptx-video-extractor.app.workbuddy.host", "oauthRelayBaseUrl": "https://www.workbuddy.cn/v2/as/genie-baas/oauth", "publishableKey": "wbpk_121tJk2SyFLSqVl5H2bRkC_oWeF6o6VYqW4uZ2DqjHI8Lf1m1jem9Wm"};
+  var BUILD = "1797868673";
+  var FILES = ["README.txt", "Run.bat", "Start-Tray.bat", "PPTXVideoExtractor.ps1", "PPTXTray.ps1", "PPTXVideoExtractor.hta", "Run-Hidden.vbs", "Start-Tray-Hidden.vbs", "AppInfo.ps1", "PPTXVideoExtractor.ico", "Cleanup-Stale.bat", "Toast-Test.bat", "Toast-Test.ps1", "PPTXVideoExtractor.zip", "README.md", "Guard_Light.cs", "BuildExe.bat", "Guard_Light.manifest", "Guard_Light.ico", "Guard_Light_off.ico", "Guard_Light.ps1", "StartGuard.bat", "DeployRun.bat", "Guard_Light.zip", "CameraGuard_python_legacy.zip", "ScreenLight_README.md", "ScreenLight.cs", "ScreenLight.ico", "BuildScreenLight.bat", "ScreenLight.zip"];
+  var cloud = null;
+  var counts = {};
+  var mineCount = 0;
+
+  function note(text, isError) {
+    var el = document.getElementById('note');
+    el.textContent = text;
+    el.className = isError ? 'note err' : 'note';
+  }
+
+  function visitorId() {
+    var v = localStorage.getItem('tool_visitor');
+    if (!v) {
+      v = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      localStorage.setItem('tool_visitor', v);
+    }
+    return v;
+  }
+
+  function paint() {
+    var sum = 0;
+    for (var k in counts) { sum += counts[k]; }
+    document.getElementById('s-total').textContent = sum;
+    for (var i = 0; i < FILES.length; i++) {
+      var name = FILES[i];
+      var el = document.querySelector('[data-cnt="' + name + '"]');
+      if (!el) { continue; }
+      var n = counts[name] || 0;
+      el.textContent = n > 0 ? ' · 已下载 ' + n + ' 次' : ' · 还没人下载';
+    }
+  }
+
+  async function init() {
+    if (location.hostname.indexOf('workbuddy.host') < 0) {
+      note('GitHub Pages 镜像 · 下载统计请在 WorkBuddy 应用查看。');
+      return;
+    }
+    if (typeof WorkBuddyCloud === 'undefined') {
+      note('统计服务未加载，文件仍可正常下载。', true);
+      return;
+    }
+    cloud = WorkBuddyCloud.createWorkBuddyCloud({
+      endpoint: publicConfig.endpoint,
+      oauthRelayBaseUrl: publicConfig.oauthRelayBaseUrl,
+      publishableKey: publicConfig.publishableKey
+    });
+
+    var perFile = await cloud.database.rpc('download_stats');
+    if (perFile.error) {
+      note('统计读取失败：' + perFile.error.message + '（不影响下载）', true);
+      return;
+    }
+    (perFile.data || []).forEach(function (r) { counts[r.file_name] = Number(r.downloads) || 0; });
+    paint();
+
+    var start = new Date();
+    start.setHours(0, 0, 0, 0);
+    var today = await cloud.database.from('download_logs')
+      .select('*', { count: 'exact', head: true })
+      .gte('created_at', start.toISOString());
+    if (today.error) { note('今日统计读取失败：' + today.error.message, true); return; }
+    document.getElementById('s-today').textContent = today.count || 0;
+
+    var mine = await cloud.database.from('download_logs')
+      .select('*', { count: 'exact', head: true })
+      .eq('visitor', visitorId());
+    if (mine.error) { note('个人统计读取失败：' + mine.error.message, true); return; }
+    mineCount = mine.count || 0;
+    document.getElementById('s-mine').textContent = mineCount;
+
+    note('统计来自云端实时数据。');
+  }
+
+  function logDownload(name) {
+    if (!cloud) { return; }
+    cloud.database.from('download_logs')
+      .insert({ file_name: name, visitor: visitorId() })
+      .then(function (res) {
+        if (res.error) { console.warn('log failed', res.error.message); return; }
+        counts[name] = (counts[name] || 0) + 1;
+        mineCount += 1;
+        document.getElementById('s-mine').textContent = mineCount;
+        paint();
+      })
+      .catch(function (e) { console.warn('log failed', e); });
+  }
+
+  function saveBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 2000);
+  }
+
+  function hostedName(name) {
+    return name.replace(/\./g, '_') + '.txt';
+  }
+
+  async function fetchOriginal(name) {
+    var res = await fetch(hostedName(name) + '?v=' + BUILD, { cache: 'no-store' });
+    if (!res.ok) { throw new Error('HTTP ' + res.status); }
+    return res.blob();
+  }
+
+  async function downloadOne(name) {
+    note('正在取回 ' + name + ' …');
+    try {
+      saveBlob(await fetchOriginal(name), name);
+      note('已保存为 ' + name + '（文件名已还原）。');
+      logDownload(name);
+    } catch (err) {
+      note('自动下载失败：' + err.message + '。请在链接上右键 → 链接另存为，再把文件名末尾的 .txt 去掉。', true);
+    }
+  }
+
+  async function downloadZip(zipName, files) {
+    if (typeof JSZip === 'undefined') {
+      note('打包组件还没加载好（可能网络受限）。等几秒再点一次，或直接用下方的「备用直链」。', true);
+      return;
+    }
+    note('正在打包 ' + files.length + ' 个文件…');
+    try {
+      var zip = new JSZip();
+      var folder = zipName.replace(/\.zip$/, '');
+      var node = zip.folder(folder);
+      for (var i = 0; i < files.length; i++) {
+        node.file(files[i], await (await fetchOriginal(files[i])).arrayBuffer());
+      }
+      var blob = await zip.generateAsync({ type: 'blob' });
+      saveBlob(blob, zipName);
+      note('已保存 ' + zipName + '，解压后得到 ' + folder + ' 文件夹。');
+      logDownload(zipName);
+    } catch (err) {
+      note('打包失败：' + err.message + '。请逐个点文件下载。', true);
+    }
+  }
+
+  document.addEventListener('click', function (e) {
+    var closer = e.target.closest ? e.target.closest.bind(e.target) : null;
+    if (!closer) { return; }
+    var zipBtn = closer('[data-zip]');
+    if (zipBtn) {
+      e.preventDefault();
+      downloadZip(zipBtn.getAttribute('data-zip'), JSON.parse(zipBtn.getAttribute('data-files')));
+      return;
+    }
+    var row = closer('[data-file]');
+    if (row) {
+      e.preventDefault();
+      downloadOne(row.getAttribute('data-file'));
+    }
+  });
+
+  paint();
+  window.addEventListener('load', init);
+</script>
+<script src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+</body>
+</html>

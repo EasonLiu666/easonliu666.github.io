@@ -1,0 +1,64 @@
+@echo off
+setlocal enabledelayedexpansion
+
+REM ============================================================================
+REM  ScreenLight - build with the .NET compiler that ships with Windows.
+REM  Usage:  BuildScreenLight.bat [/nopause]
+REM  ASCII-ONLY: cmd.exe decodes .bat as the OEM code page; non-ASCII breaks it.
+REM ============================================================================
+
+cd /d "%~dp0"
+
+set "NOPAUSE="
+if /i "%~1"=="/nopause" set "NOPAUSE=1"
+
+echo [1/3] locate csc.exe
+set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+if not exist "%CSC%" goto :no_csc
+echo       %CSC%
+
+echo [2/3] check icon
+if not exist "ScreenLight.ico" goto :no_icon
+
+echo [3/3] stop a running instance (exe is locked while running)
+tasklist /nh /fi "imagename eq ScreenLight.exe" 2>nul | find /i "ScreenLight.exe" >nul
+if errorlevel 1 goto :compile
+echo       closing ScreenLight.exe
+taskkill /f /im ScreenLight.exe >nul 2>&1
+ping 127.0.0.1 -n 2 >nul
+
+:compile
+echo [4/4] compiling (1-3 seconds)
+"%CSC%" /nologo /optimize+ /codepage:65001 /langversion:5 /warn:4 /target:winexe /out:"ScreenLight.exe" /win32icon:"ScreenLight.ico" /resource:"ScreenLight.ico","ScreenLight.ico" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ScreenLight.cs > build.log 2>&1
+if errorlevel 1 goto :failed
+
+echo.
+echo [OK] built: %CD%\ScreenLight.exe
+for %%F in ("ScreenLight.exe") do echo       %%~zF bytes
+goto :done
+
+:no_csc
+echo.
+echo [ERROR] csc.exe not found. Install .NET Framework 4.x, or run from a normal CMD.
+goto :failed
+
+:no_icon
+echo.
+echo [ERROR] ScreenLight.ico is missing - tray/app icon would be missing.
+goto :failed
+
+:failed
+echo.
+echo [ERROR] build failed. Compiler output:
+echo ----------------------------------------
+type build.log
+echo ----------------------------------------
+goto :done
+
+:done
+if not defined NOPAUSE (
+    echo.
+    echo Press any key to close this window.
+    pause >nul
+)

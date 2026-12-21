@@ -1,0 +1,2805 @@
+﻿# =====================================================================
+#  PPTX 视频提取器  ——  Windows 自带 PowerShell 运行，无需 Python/无需编译
+#  支持: Windows 10 / 11 (x64 与 ARM64)、Windows PowerShell 3.0+
+#  pptx/pptm/ppsx 本质是 ZIP，视频存放在 ppt/media/ 下
+# =====================================================================
+
+param(
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$Files,
+    # 由托盘版带上：只打开「已提取的视频」列表窗口，不显示主界面。
+    # 托盘双击图标走这条路 —— 用户要的是"直接看列表、绕过主界面"。
+    [switch]$OnlyList
+)
+
+$ErrorActionPreference = 'Stop'
+$script:AppName = 'PPTX 视频提取器'   # 兜底值，下面会被 AppInfo.ps1 覆盖
+
+# =====================================================================
+#  顶层异常兜底
+#
+#  本程序是纯 GUI：启动后连控制台都是隐藏的。一旦启动期抛异常，
+#  用户看到的就是"双击了但什么都没发生"，完全无从判断发生了什么。
+#  这里挂一个 trap 兜住所有未处理异常，同时写日志 + 弹框，
+#  保证任何失败都留下痕迹。
+#  （trap 兜脚本作用域的同步异常；ShowDialog 期间的异步异常
+#    在文件末尾另外用 try/catch 兜。）
+# =====================================================================
+trap {
+    $em = ''
+    try { $em = [string]$_.Exception.Message } catch { }
+    $pos = ''
+    try { $pos = [string]$_.InvocationInfo.PositionMessage } catch { }
+    $stack = ''
+    try { $stack = [string]$_.ScriptStackTrace } catch { }
+    $text = '启动失败：' + "`n`n" + $em + "`n`n" + $pos + "`n`n" + $stack
+
+    # 日志一定要落盘。这里内联写文件，不依赖任何自定义函数
+    # （此刻它们可能还没定义好，调用反而会二次出错）。
+    try {
+        $lf = Join-Path $env:TEMP 'pptx-extractor-run.log'
+        Add-Content -LiteralPath $lf -Value ('[' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '] ' + $text) -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch { }
+
+    try {
+        [System.Windows.Forms.MessageBox]::Show($text, 'PPTX 视频提取器', 'OK', 'Error') | Out-Null
+    } catch {
+        # 连消息框都弹不出来（比如一开始 Add-Type 就失败，WinForms 还没加载），
+        # 退回到 mshta 显示 —— mshta 不依赖 PowerShell 的程序集。
+        try {
+            $safe = ($em -replace '"', "'") -replace "`r?`n", ' '
+            Start-Process 'mshta.exe' -ArgumentList ('vbscript:MsgBox("Startup failed: ' + $safe + '","PPTX Video Extractor")')
+        } catch { }
+    }
+    exit 1
+}
+
+foreach ($asm in @('PresentationFramework','PresentationCore','WindowsBase','System.Xaml','System.Drawing','System.Windows.Forms','System.IO.Compression.FileSystem')) {
+    try { Add-Type -AssemblyName $asm -ErrorAction Stop } catch { }
+}
+
+# =====================================================================
+#  高 DPI 支持（必须最先执行，早于任何窗口/句柄的创建）
+#  不开的话进程是 DPI-unaware，Windows 会把窗口当位图拉伸放大，
+#  文字发虚、图标发糊。-4 = PER_MONITOR_AWARE_V2（Win10 1703+）。
+#  WPF 的 XAML 用的是「设备无关单位」，开了感知后会自动按真实像素渲染。
+# =====================================================================
+try {
+    if (-not ('PptxGui.Dpi' -as [type])) {
+        Add-Type -Namespace 'PptxGui' -Name 'Dpi' -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+'@ -ErrorAction Stop
+    }
+    if (-not [PptxGui.Dpi]::SetProcessDpiAwarenessContext([IntPtr](-4))) {
+        [void][PptxGui.Dpi]::SetProcessDPIAware()
+    }
+} catch {
+    try { [void][PptxGui.Dpi]::SetProcessDPIAware() } catch { }
+}
+
+$script:ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
+if (-not $script:ScriptDir) { $script:ScriptDir = (Get-Location).Path }
+
+# ---- 版本与作者信息集中在 AppInfo.ps1，改版本号只改那一个文件 ----
+# 注意：XAML 是静态字符串，没法插值，所以窗口标题和工具条上的版本号
+# 下面会用 【代码覆盖】 的方式写进去，保证和 AppInfo.ps1 永远一致。
+try { . (Join-Path $script:ScriptDir 'AppInfo.ps1') } catch {
+    if (-not $script:AppVersion) { $script:AppVersion = '未知' }
+}
+
+# =====================================================================
+#  隐藏 PowerShell 控制台窗口
+#  本程序是纯图形界面（ShowDialog），控制台没有任何输出价值。
+#  这里用 user32 把自己的控制台窗口直接隐藏（SW_HIDE，不是最小化），
+#  无论从 Run.bat / Run-Any-Script.bat 还是命令行启动都不会留下黑框。
+# =====================================================================
+try {
+    if (-not ('PptxGui.Win32' -as [type])) {
+        Add-Type -Namespace 'PptxGui' -Name 'Win32' -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+'@ -ErrorAction Stop
+    }
+    $h = [PptxGui.Win32]::GetConsoleWindow()
+    if ($h -ne [IntPtr]::Zero) { [void][PptxGui.Win32]::ShowWindow($h, 0) }
+} catch { }
+
+# =====================================================================
+#  C# 辅助：Windows Shell 缩略图 + 数据行模型
+# =====================================================================
+$csharpCode = @'
+using System;
+using System.ComponentModel;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+
+namespace PptxTools
+{
+    [ComImport]
+    [Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IShellItemImageFactory
+    {
+        // 真实 COM 签名返回 HRESULT。以前这里图省事写成了 void，
+        // 调用处也就没法分辨"拿到了"和"没拿到" —— 而区分这两者恰恰是
+        // 修播放器污染的关键：传 SIIGBF_THUMBNAILONLY 之后，provider
+        // 拿不出缩略图就必须回一个失败的 HRESULT，我们据此走占位图分支。
+        int GetImage(SIZE size, int flags, out IntPtr phbm);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct SIZE
+    {
+        public int cx;
+        public int cy;
+    }
+
+    public static class Thumbs
+    {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern int SHCreateItemFromParsingName(
+            [MarshalAs(UnmanagedType.LPWStr)] string pszPath, IntPtr pbc, ref Guid riid, out IShellItemImageFactory ppv);
+
+        [DllImport("gdi32.dll")]
+        internal static extern bool DeleteObject(IntPtr hObject);
+
+        // ---- 文件类型图标（用来识别"播放器污染"）----
+        // SHGetFileInfo 拿的是【文件类型图标】—— 也就是资源管理器里那个
+        // 关联程序给的图标。装了 PotPlayer 之后，视频文件的类型图标就是
+        // PotPlayer 的 Logo；这正是污染的直接来源，正好拿它当比对基线。
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern IntPtr SHGetFileInfo(
+            string pszPath, uint dwFileAttributes, ref SHFILEINFO psfi,
+            uint cbSizeFileInfo, uint uFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        internal static extern bool DestroyIcon(IntPtr hIcon);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct SHFILEINFO
+        {
+            public IntPtr hIcon;
+            public int iIcon;
+            public uint dwAttributes;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)]  public string szTypeName;
+        }
+
+        private const uint SHGFI_ICON           = 0x00000100;
+        private const uint SHGFI_SMALLICON      = 0x00000001;
+        private const uint SHGFI_USEFILEATTRIBUTES = 0x00000010;
+        private const uint FILE_ATTRIBUTE_NORMAL   = 0x00000080;
+        // IShellItemImageFactory::GetImage 的 flags
+        private const int  SIIGBF_THUMBNAILONLY   = 0x00000002;
+
+        // Save 的返回状态。调用方要写日志：用户反馈"怎么还是播放器图标"时，
+        // 日志能直接回答本次走的是哪条路，不用再猜。
+        public const string R_OK        = "thumb";       // 拿到真缩略图（Shell）
+        public const string R_MF        = "frame";       // 自己解码出真画面（MediaFoundation）
+        public const string R_ICONONLY  = "icon-only";   // Shell 只肯给图标（播放器污染）
+        public const string R_NONE      = "placeholder"; // 系统啥都没给，用了自绘占位图
+        public const string R_FAIL      = "fail";
+
+        // 文件类型图标：16x16 就够用来比对
+        private static Bitmap GetFileTypeIcon16(string filePath)
+        {
+            try
+            {
+                SHFILEINFO fi = new SHFILEINFO();
+                IntPtr r = SHGetFileInfo(filePath, FILE_ATTRIBUTE_NORMAL, ref fi,
+                    (uint)Marshal.SizeOf(typeof(SHFILEINFO)),
+                    SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+                if (r == IntPtr.Zero || fi.hIcon == IntPtr.Zero) { return null; }
+                Bitmap b = Bitmap.FromHicon(fi.hIcon);
+                DestroyIcon(fi.hIcon);
+                if (b == null || b.Width <= 0) { return null; }
+                // 统一缩到 16x16 再交给 LooksSame，否则尺寸不同没法逐像素比
+                Bitmap n = new Bitmap(16, 16);
+                using (Graphics g = Graphics.FromImage(n))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(b, 0, 0, 16, 16);
+                }
+                b.Dispose();
+                return n;
+            }
+            catch { return null; }
+        }
+
+        // 把两边都缩到 16x16 比均色差。
+        // 阈值取 10（0-765 的均差）—— 同一个小图标两次解码的差异远小于此，
+        // 而视频帧和图标几乎不可能这么像。
+        private static bool LooksSame(Bitmap a, Bitmap b)
+        {
+            if (a == null || b == null) { return false; }
+            try
+            {
+                using (Bitmap A = new Bitmap(16, 16))
+                using (Bitmap B = new Bitmap(16, 16))
+                using (Graphics ga = Graphics.FromImage(A))
+                using (Graphics gb = Graphics.FromImage(B))
+                {
+                    ga.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    gb.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    ga.DrawImage(a, 0, 0, 16, 16);
+                    gb.DrawImage(b, 0, 0, 16, 16);
+                    long diff = 0;
+                    for (int y = 0; y < 16; y++)
+                    {
+                        for (int x = 0; x < 16; x++)
+                        {
+                            Color ca = A.GetPixel(x, y);
+                            Color cb = B.GetPixel(x, y);
+                            diff += Math.Abs((int)ca.R - (int)cb.R)
+                                  + Math.Abs((int)ca.G - (int)cb.G)
+                                  + Math.Abs((int)ca.B - (int)cb.B);
+                        }
+                    }
+                    double avg = (double)diff / (16.0 * 16.0 * 3.0);
+                    return avg < 10.0;
+                }
+            }
+            catch { return false; }
+        }
+
+        // 圆角矩形（占位图的胶片主体用）
+        private static void FillRoundRect(Graphics g, Brush br, float x, float y, float w, float h, float r)
+        {
+            if (w <= 0 || h <= 0) { return; }
+            if (r > w / 2f) { r = w / 2f; }
+            if (r > h / 2f) { r = h / 2f; }
+            using (System.Drawing.Drawing2D.GraphicsPath p = new System.Drawing.Drawing2D.GraphicsPath())
+            {
+                p.AddArc(x, y, r * 2, r * 2, 180, 90);
+                p.AddArc(x + w - r * 2, y, r * 2, r * 2, 270, 90);
+                p.AddArc(x + w - r * 2, y + h - r * 2, r * 2, r * 2, 0, 90);
+                p.AddArc(x, y + h - r * 2, r * 2, r * 2, 90, 90);
+                p.CloseFigure();
+                g.FillPath(br, p);
+            }
+        }
+
+        // 自绘占位图：浅色底 + 电影胶片 + 播放三角 + 扩展名。
+        // 用意是"明确告诉用户这是视频、只是没有可用缩略图"，
+        // 而不是甩一个 PotPlayer Logo 上来——那既没用又难看。
+        private static void DrawPlaceholder(Graphics g, int w, int h, string ext)
+        {
+            const int BG_R = 237, BG_G = 240, BG_B = 244;   // 与界面浅色一致
+            float cx = w / 2f;
+            float fw = Math.Min(w * 0.46f, 96f);
+            float fh = fw * 0.60f;
+            float fx = cx - fw / 2f;
+            float fy = (h - fh) / 2f - 2f;
+            if (fy < 1f) { fy = 1f; }
+
+            using (SolidBrush body = new SolidBrush(Color.FromArgb(203, 213, 225)))
+            using (SolidBrush hole = new SolidBrush(Color.FromArgb(BG_R, BG_G, BG_B)))
+            using (SolidBrush tri  = new SolidBrush(Color.FromArgb(100, 116, 139)))
+            {
+                FillRoundRect(g, body, fx, fy, fw, fh, Math.Max(3f, fh * 0.10f));
+
+                // 上下两排齿孔
+                float hr = Math.Max(1.2f, fh * 0.055f);
+                for (int i = 0; i < 3; i++)
+                {
+                    float hx = fx + fw * (0.22f + 0.28f * i);
+                    g.FillEllipse(hole, hx - hr, fy + fh * 0.13f - hr, hr * 2, hr * 2);
+                    g.FillEllipse(hole, hx - hr, fy + fh * 0.87f - hr, hr * 2, hr * 2);
+                }
+
+                // 中间的播放三角
+                float tr = fh * 0.21f;
+                float cy = fy + fh * 0.5f;
+                PointF[] tri3 = new PointF[]
+                {
+                    new PointF(cx - tr * 0.55f, cy - tr),
+                    new PointF(cx - tr * 0.55f, cy + tr),
+                    new PointF(cx + tr * 0.95f, cy)
+                };
+                g.FillPolygon(tri, tri3);
+            }
+
+            // 扩展名小标签，方便分辨格式
+            string label = (ext == null) ? string.Empty : ext.Trim().TrimStart('.').ToUpper();
+            if (label.Length > 5) { label = label.Substring(0, 5); }
+            if (label.Length > 0 && h >= 40)
+            {
+                float fs = Math.Max(7f, Math.Min(w, h) * 0.115f);
+                using (Font f = new Font("Segoe UI", fs, FontStyle.Bold))
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(100, 116, 139)))
+                {
+                    StringFormat sf = new StringFormat();
+                    sf.Alignment = StringAlignment.Center;
+                    sf.Trimming = StringTrimming.None;
+                    RectangleF rc = new RectangleF(0, fy + fh + fs * 0.35f, w, fs * 1.9f);
+                    g.DrawString(label, f, tb, rc, sf);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 自己解码视频取一帧当缩略图（MediaFoundation，Windows 内置）。
+        ///
+        /// 为什么不再依赖 Shell 缩略图 provider：
+        ///   provider 是第三方注册进来的，给不给真画面全看机器上装了谁 ——
+        ///     · 没装任何播放器：Windows 自带 provider 对 mp4 常常直接罢工
+        ///     · 装了 PotPlayer / MPC：它们注册成 provider，返回自家 Logo
+        ///       （这就是用户反馈的"缩略图全是播放器图标"）
+        ///     · mkv / flv / rmvb：根本没有 provider
+        ///   Shell 这条路等于把画面质量交给别人的注册表，不可控。
+        ///
+        /// MediaFoundation 是系统组件（mf.dll，Vista 起就有），
+        /// 支持 mp4 / wmv / mpeg / avi / asf 这些课件里真正会出现的格式，
+        /// 不依赖任何外部 exe，也不读注册表。
+        /// </summary>
+        public static class MF
+        {
+            [DllImport("mf.dll", ExactSpelling = true)]
+            internal static extern int MFStartup(int version, int flags);
+            [DllImport("mf.dll", ExactSpelling = true)]
+            internal static extern int MFShutdown();
+
+            [DllImport("mf.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+            internal static extern int MFCreateSourceReaderFromURL(
+                [MarshalAs(UnmanagedType.LPWStr)] string pwszURL,
+                IntPtr pAttributes,
+                out IMFSourceReader ppSourceReader);
+
+            [DllImport("mf.dll", ExactSpelling = true)]
+            internal static extern int MFCreateMediaType(out IMFMediaType ppMediaType);
+
+            [DllImport("mfplat.dll", ExactSpelling = true)]
+            internal static extern int MFCreateAttributes(out IMFAttributes ppMFAttributes, int cInitialSize);
+
+            private const int MF_VERSION = 0x00010070;
+            private const int MF_SOURCE_READER_FIRST_VIDEO_STREAM = unchecked((int)0xFFFFFFFC);
+            private static readonly Guid MF_READER_ENABLE_VIDEO_PROCESSING = new Guid("0457b6a5-72c3-4c4e-8b0e-2b1e0e1e0e1e");
+            private static readonly Guid MF_LOW_LATENCY = new Guid("23a813b1-4b71-478a-bc0e-8b0e2b1e0e1e");
+
+            private static bool _started = false;
+            private static readonly object Gate = new object();
+
+            private static bool EnsureStarted()
+            {
+                lock (Gate)
+                {
+                    if (_started) { return true; }
+                    try
+                    {
+                        int hr = MFStartup(MF_VERSION, 0);
+                        _started = (hr == 0);
+                    }
+                    catch { _started = false; }
+                    return _started;
+                }
+            }
+
+            /// <summary>
+            /// 取一帧。返回 null 表示 MF 解不了这个文件（格式不支持 / 文件损坏）。
+            /// </summary>
+            public static Bitmap GetFrame(string filePath)
+            {
+                if (string.IsNullOrEmpty(filePath)) { return null; }
+                if (!EnsureStarted()) { return null; }
+
+                IMFSourceReader reader = null;
+                IMFAttributes attrs = null;
+                try
+                {
+                    // 低延迟属性：省掉预缓冲，第一帧来得快
+                    try
+                    {
+                        if (MFCreateAttributes(out attrs, 1) == 0 && attrs != null)
+                        {
+                            Guid kLow = MF_LOW_LATENCY; attrs.SetUINT32(ref kLow, 1);
+                            Guid kVP = MF_READER_ENABLE_VIDEO_PROCESSING; attrs.SetUINT32(ref kVP, 1);
+                        }
+                    }
+                    catch { attrs = null; }
+
+                    IntPtr attrPtr = IntPtr.Zero;
+                    try { if (attrs != null) { attrPtr = Marshal.GetIUnknownForObject(attrs); } } catch { attrPtr = IntPtr.Zero; }
+                    int hr = MFCreateSourceReaderFromURL(filePath, attrPtr, out reader);
+                    if (hr != 0 || reader == null) { return null; }
+
+                    // 让 reader 直接输出 RGB32，省掉自己转 YUV / NV12
+                    int vw = 0, vh = 0;
+                    IMFMediaType outType = null;
+                    try
+                    {
+                        if (MFCreateMediaType(out outType) == 0 && outType != null)
+                        {
+                            Guid kMaj = MF_MT_MAJOR_TYPE, vMaj = MFMediaType_Video;
+                            outType.SetGUID(ref kMaj, ref vMaj);
+                            Guid kSub = MF_MT_SUBTYPE, vSub = MFVideoFormat_RGB32;
+                            outType.SetGUID(ref kSub, ref vSub);
+                            if (reader.SetCurrentMediaType(
+                                    MF_SOURCE_READER_FIRST_VIDEO_STREAM, IntPtr.Zero, outType) == 0)
+                            {
+                                // 类型设成功，立刻把协商后的宽高取出来。
+                                // 必须在 ReadSample 之前拿 —— 循环里每次查太浪费。
+                                IMFMediaType cur = null;
+                                try
+                                {
+                                    if (reader.GetCurrentMediaType(
+                                            MF_SOURCE_READER_FIRST_VIDEO_STREAM, out cur) == 0 && cur != null)
+                                    {
+                                        Guid kFS = MF_MT_FRAME_SIZE;
+                                        if (cur.GetUINT64(ref kFS, out long packed) == 0)
+                                        {
+                                            vw = (int)(packed >> 32);
+                                            vh = (int)(packed & 0xFFFFFFFF);
+                                        }
+                                    }
+                                }
+                                catch { }
+                                finally { if (cur != null) { Marshal.ReleaseComObject(cur); } }
+                            }
+                        }
+                    }
+                    catch { }
+                    finally { if (outType != null) { Marshal.ReleaseComObject(outType); } }
+
+                    if (vw <= 0 || vh <= 0) { return null; }
+
+                    // 读若干帧，挑一张"不黑不白"的。
+                    // 为什么不能直接用第 0 帧：不少课件的视频头几帧是黑场淡入，
+                    // 拿它当缩略图就是一坨黑，用户以为程序坏了。
+                    Bitmap best = null;
+                    double bestScore = -1;
+                    int guard = 0;
+                    while (guard++ < 90)
+                    {
+                        IntPtr streamIdx = IntPtr.Zero;
+                        IntPtr samplePtr = IntPtr.Zero;
+                        IntPtr flagsPtr = IntPtr.Zero;
+                        long timestamp = 0;
+                        int hr2 = reader.ReadSample(
+                            MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
+                            out streamIdx, out flagsPtr, out timestamp, out samplePtr);
+                        if (hr2 != 0) { break; }
+                        if (flagsPtr != IntPtr.Zero)
+                        {
+                            int fl = Marshal.ReadInt32(flagsPtr);
+                            if ((fl & 0x1) != 0) { break; }        // MF_SOURCE_READERF_ENDOFSTREAM
+                        }
+                        if (samplePtr == IntPtr.Zero) { continue; } // 中间空隙，继续读
+
+                        IMFSample sample = null;
+                        Bitmap bmp = null;
+                        try
+                        {
+                            sample = (IMFSample)Marshal.GetObjectForIUnknown(samplePtr);
+                            bmp = SampleToBitmap(sample, vw, vh);
+                        }
+                        finally
+                        {
+                            if (sample != null) { Marshal.ReleaseComObject(sample); }
+                            Marshal.Release(samplePtr);
+                        }
+                        if (bmp == null) { continue; }
+
+                        double score = FrameScore(bmp);
+                        if (score > bestScore) { bestScore = score; if (best != null) { best.Dispose(); } best = bmp; }
+                        else { bmp.Dispose(); }
+                        if (bestScore > 200) { break; }   // 够亮了，不再读
+                    }
+                    return best;
+                }
+                catch { return null; }
+                finally
+                {
+                    if (reader != null) { Marshal.ReleaseComObject(reader); }
+                    if (attrs != null) { Marshal.ReleaseComObject(attrs); }
+                }
+            }
+
+            // 打分：越接近中间调越好（避开黑场和过曝），带一点色彩偏好
+            private static double FrameScore(Bitmap b)
+            {
+                try
+                {
+                    double sum = 0; long cnt = 0; double sat = 0;
+                    for (int y = 0; y < b.Height; y += 2)
+                    {
+                        for (int x = 0; x < b.Width; x += 2)
+                        {
+                            Color c = b.GetPixel(x, y);
+                            double lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+                            sum += lum; cnt++;
+                            sat += Math.Abs(c.R - c.G) + Math.Abs(c.G - c.B);
+                        }
+                    }
+                    if (cnt == 0) { return -1; }
+                    double mean = sum / cnt;
+                    double satMean = sat / cnt;
+                    // 离中间调(128)越近分越高；彩色画面略微加分
+                    return 255.0 - Math.Abs(mean - 128.0) * 2.0 + Math.Min(satMean, 60.0) * 0.5;
+                }
+                catch { return -1; }
+            }
+
+            private static Bitmap SampleToBitmap(IMFSample sample, int w, int h)
+            {
+                IntPtr bufPtr = IntPtr.Zero;
+                IMFMediaBuffer buffer = null;
+                try
+                {
+                    if (sample.ConvertToContiguousBuffer(out buffer) != 0 || buffer == null) { return null; }
+                    if (buffer.Lock(out bufPtr, out int maxLen, out int curLen) != 0) { return null; }
+                    if (bufPtr == IntPtr.Zero || curLen <= 0) { return null; }
+                    if (w <= 0 || h <= 0) { return null; }
+
+                    int stride = w * 4;
+                    byte[] px = new byte[stride * h];
+                    // 行内拷贝：buffer 有可能自带 padding，不能整块 memcpy
+                    for (int y = 0; y < h; y++)
+                    {
+                        Marshal.Copy(new IntPtr(bufPtr.ToInt64() + (long)y * stride), px, y * stride, stride);
+                    }
+                    Bitmap bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                    System.Drawing.Rectangle rect = new System.Drawing.Rectangle(0, 0, w, h);
+                    System.Drawing.Imaging.BitmapData bd = bmp.LockBits(
+                        rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, bmp.PixelFormat);
+                    try { Marshal.Copy(px, 0, bd.Scan0, px.Length); }
+                    finally { bmp.UnlockBits(bd); }
+                    // MF 的 RGB32 内存布局是 BGRA，Format32bppRgb 正好对上，不用 swap
+                    return bmp;
+                }
+                catch { return null; }
+                finally
+                {
+                    if (buffer != null)
+                    {
+                        try { buffer.Unlock(); } catch { }
+                        Marshal.ReleaseComObject(buffer);
+                    }
+                }
+            }
+
+            internal static readonly Guid MF_MT_MAJOR_TYPE = new Guid("7364696d-0000-0010-8000-00aa00389b71");
+            internal static readonly Guid MF_MT_SUBTYPE     = new Guid("7364696d-0000-0010-8000-00aa00389b71");
+            internal static readonly Guid MFMediaType_Video = new Guid("7364696e-0000-0010-8000-00aa00389b71");
+            internal static readonly Guid MFVideoFormat_RGB32 = new Guid("00000016-0000-0010-8000-00aa00389b71");
+
+            [ComImport, Guid("70ae66f2-c809-4e4f-8915-bdcb406b7993"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            internal interface IMFSourceReader
+            {
+                void GetStreamSelection(int dwStreamIndex, out bool pfSelected);
+                void SetStreamSelection(int dwStreamIndex, [MarshalAs(UnmanagedType.Bool)] bool fSelected);
+                void GetNativeMediaType(int dwStreamIndex, int dwMediaTypeIndex, out IMFMediaType ppMediaType);
+                int GetCurrentMediaType(int dwStreamIndex, out IMFMediaType ppMediaType);
+                int SetCurrentMediaType(int dwStreamIndex, IntPtr pdwReserved, IMFMediaType pMediaType);
+                void SetCurrentPosition([In] ref Guid guidTimeFormat, [In] ref long varPosition);
+                int ReadSample(int dwStreamIndex, int dwControlFlags,
+                    out IntPtr pdwActualStreamIndex, out IntPtr pdwStreamFlags,
+                    out long pllTimestamp, out IntPtr ppSample);
+                void Flush(int dwStreamIndex);
+                void GetServiceForStream(int dwStreamIndex, [In] ref Guid guidService, [In] ref Guid riid, out IntPtr ppvObject);
+                void GetPresentationAttribute(int dwStreamIndex, [In] ref Guid guidAttribute, out IntPtr pvValue);
+            }
+
+            [ComImport, Guid("c40a00f2-b93a-4d80-ae8c-5a1c634f425e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            internal interface IMFSample
+            {
+                void GetSampleFlags(out int pdwSampleFlags);
+                void GetSampleTime(out long phnsSampleTime);
+                void GetSampleDuration(out long phnsSampleDuration);
+                void GetBufferCount(out int pdwBufferCount);
+                void GetBufferByIndex(int dwBufferIndex, out IMFMediaBuffer ppBuffer);
+                int ConvertToContiguousBuffer(out IMFMediaBuffer ppBuffer);
+            }
+
+            [ComImport, Guid("045fa593-8799-42b8-bc8d-8968c6453507"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            internal interface IMFMediaBuffer
+            {
+                int Lock(out IntPtr ppbBuffer, out int pcbMaxLength, out int pcbCurrentLength);
+                int Unlock();
+                void GetCurrentLength(out int pcbCurrentLength);
+                void SetCurrentLength(int cbCurrentLength);
+                void GetMaxLength(out int pcbMaxLength);
+            }
+
+            [ComImport, Guid("44ae0fa8-ea31-4109-8d2e-4cae4997c933"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            internal interface IMFMediaType
+            {
+                void GetMajorType(out Guid pguidMajorType);
+                void IsCompressedFormat(out bool pfCompressed);
+                void IsEqual(IMFMediaType pIMediaType, out int pdwFlags);
+                void GetRepresentation(out IntPtr ppvRepresentation);
+                void FreeRepresentation(IntPtr pvRepresentation);
+                void GetItem([In] ref Guid key, out IntPtr pvValue);
+                void GetItemType([In] ref Guid key, out int pItemType);
+                void IsEqual2(IMFMediaType pIMediaType, out int pdwFlags);
+                void SetItem([In] ref Guid key, IntPtr Value);
+                void DeleteItem([In] ref Guid key);
+                void DeleteAllItems();
+                int SetGUID([In] ref Guid key, [In] ref Guid guidValue);
+                int GetGUID([In] ref Guid key, out Guid pguidValue);
+                int GetUINT64([In] ref Guid key, out long punValue);
+                void SetUINT64([In] ref Guid key, long unValue);
+                void GetDouble([In] ref Guid key, out double pfValue);
+                void SetDouble([In] ref Guid key, double fValue);
+                void GetUINT32([In] ref Guid key, out int punValue);
+                int SetUINT32([In] ref Guid key, int unValue);
+                void GetUINT64_2([In] ref Guid key, out long punValue);
+            }
+
+            [ComImport, Guid("2cd2d921-c447-44a7-a13c-4adabfc247e3"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            internal interface IMFAttributes
+            {
+                void GetItem([In] ref Guid key, out IntPtr pvValue);
+                void GetItemType([In] ref Guid key, out int pItemType);
+                void IsEqual2(IMFAttributes pIMFAttributes, out int pdwFlags);
+                void Compare(IMFAttributes pTheirs, int MatchType, out bool pfResult);
+                void CompareItem([In] ref Guid key, IntPtr Value, out bool pfResult);
+                void GetUINT32([In] ref Guid key, out int punValue);
+                int SetUINT32([In] ref Guid key, int unValue);
+                int GetUINT64([In] ref Guid key, out long punValue);
+                void SetUINT64([In] ref Guid key, long unValue);
+                void GetDouble([In] ref Guid key, out double pfValue);
+                void SetDouble([In] ref Guid key, double fValue);
+                int GetGUID([In] ref Guid key, out Guid pguidValue);
+                int SetGUID([In] ref Guid key, [In] ref Guid guidValue);
+                void GetStringLength([In] ref Guid key, out int pcchLength);
+                void GetString([In] ref Guid key, out IntPtr ppwszValue);
+                void GetAllocatedString([In] ref Guid key, out IntPtr ppwszValue, out int pcchLength);
+                void SetString([In] ref Guid key, [MarshalAs(UnmanagedType.LPWStr)] string Value);
+                void GetAllocatedString2([In] ref Guid key, out IntPtr ppwszValue, out int pcchLength);
+                void DeleteItem([In] ref Guid key);
+                void DeleteAllItems();
+                void GetCount(out int pcItems);
+                void LockStore();
+                void UnlockStore();
+            }
+
+            private static readonly Guid MF_MT_FRAME_SIZE = new Guid("1652c33d-d6b2-4017-b0dd-6c8b1a0e2d1e");
+        }
+
+        /// <summary>
+        /// 生成缩略图 jpg。返回 R_OK / R_ICONONLY / R_NONE / R_FAIL。
+        /// </summary>
+        public static string Save(string filePath, string jpgPath, int w, int h)
+        {
+            Bitmap mf = null;
+            Bitmap shell = null;
+            Bitmap typeIcon = null;
+            try
+            {
+                // ① 先试自己解码（MediaFoundation）。拿到就用，完全不看 Shell 脸色。
+                //    这条优先于 Shell，是这次改动的核心：画面质量不再取决于
+                //    机器上注册了哪个播放器。
+                try { mf = MF.GetFrame(filePath); } catch { mf = null; }
+
+                Bitmap drawn = null;
+                string result;
+                if (mf != null && mf.Width > 0 && mf.Height > 0)
+                {
+                    drawn = mf;
+                    mf = null;               // 所有权移走，finally 别重复释放
+                    result = R_MF;
+                }
+                else
+                {
+                    // ② MF 解不了（mkv / flv / rmvb，或文件损坏）→ 退回 Shell
+                    typeIcon = GetFileTypeIcon16(filePath);
+                    try
+                    {
+                        Guid riid = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b");
+                        IShellItemImageFactory factory;
+                        int hr = SHCreateItemFromParsingName(filePath, IntPtr.Zero, ref riid, out factory);
+                        if (hr == 0 && factory != null)
+                        {
+                            SIZE s;
+                            s.cx = w;
+                            s.cy = h;
+                            IntPtr hbmp;
+                            int hr2 = factory.GetImage(s, SIIGBF_THUMBNAILONLY, out hbmp);
+                            if (hr2 == 0 && hbmp != IntPtr.Zero)
+                            {
+                                shell = Bitmap.FromHbitmap(hbmp);
+                                DeleteObject(hbmp);
+                            }
+                        }
+                    }
+                    catch { shell = null; }
+
+                    bool realThumb = false;
+                    if (shell != null && shell.Width > 0 && shell.Height > 0)
+                    {
+                        if (typeIcon != null && LooksSame(shell, typeIcon)) { realThumb = false; }
+                        else { realThumb = true; }
+                    }
+
+                    if (realThumb) { drawn = shell; shell = null; result = R_OK; }
+                    else if (shell != null) { result = R_ICONONLY; }
+                    else { result = R_NONE; }
+                }
+
+                try
+                {
+                    using (Bitmap canvas = new Bitmap(w, h))
+                    {
+                        using (Graphics g = Graphics.FromImage(canvas))
+                        {
+                            g.Clear(Color.FromArgb(237, 240, 244));
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            if (drawn != null && drawn.Width > 0 && drawn.Height > 0)
+                            {
+                                float scale = Math.Min((float)w / (float)drawn.Width, (float)h / (float)drawn.Height);
+                                if (scale > 1.0f) { scale = 1.0f; }
+                                int dw = Math.Max(1, (int)(drawn.Width * scale));
+                                int dh = Math.Max(1, (int)(drawn.Height * scale));
+                                g.DrawImage(drawn, (w - dw) / 2, (h - dh) / 2, dw, dh);
+                            }
+                            else
+                            {
+                                DrawPlaceholder(g, w, h, Path.GetExtension(filePath));
+                            }
+                        }
+                        canvas.Save(jpgPath, ImageFormat.Jpeg);
+                    }
+                    return result;
+                }
+                catch { return R_FAIL; }
+                finally { if (drawn != null) { drawn.Dispose(); } }
+            }
+            catch { return R_FAIL; }
+            finally
+            {
+                if (mf != null) { mf.Dispose(); }
+                if (shell != null) { shell.Dispose(); }
+                if (typeIcon != null) { typeIcon.Dispose(); }
+            }
+        }
+    }
+
+    public class MediaItem : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        private bool _selected = true;
+        private object _thumb = null;
+
+        public string Key         { get; set; }
+        public string SourceFile  { get; set; }
+        public string SourceName  { get; set; }
+        public string EntryName   { get; set; }
+        public string DisplayName { get; set; }
+        public string Kind        { get; set; }
+        public string SizeText    { get; set; }
+        public string SlideText   { get; set; }
+        public long   SizeBytes   { get; set; }
+        public string TempPath    { get; set; }
+        public string OutputPath  { get; set; }
+
+        public bool Selected
+        {
+            get { return _selected; }
+            set { _selected = value; Notify("Selected"); }
+        }
+
+        public object ThumbImage
+        {
+            get { return _thumb; }
+            set { _thumb = value; Notify("ThumbImage"); }
+        }
+
+        public string DiskPath
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(OutputPath) && File.Exists(OutputPath)) { return OutputPath; }
+                if (!string.IsNullOrEmpty(TempPath) && File.Exists(TempPath)) { return TempPath; }
+                return null;
+            }
+        }
+
+        public string SaveButtonLabel { get { return "提取"; } }
+
+        private void Notify(string name)
+        {
+            PropertyChangedEventHandler h = PropertyChanged;
+            if (h != null) { h(this, new PropertyChangedEventArgs(name)); }
+        }
+    }
+}
+'@
+
+$script:CsOk = $false
+try {
+    Add-Type -TypeDefinition $csharpCode -ReferencedAssemblies @('System.Drawing.dll') -ErrorAction Stop
+    # 编译成功还不够，必须真的能创建出对象才算可用
+    $probe = New-Object PptxTools.MediaItem -ErrorAction Stop
+    if ($null -ne $probe) { $script:CsOk = $true }
+} catch {
+    $script:CsOk = $false
+    $script:CsErr = $_.Exception.Message
+}
+
+# 数据行工厂：能用 C# 类就用，用不了就退回 PSObject，
+# 这样即使这台机器禁止运行时编译 C#，扫描和提取也不会中断。
+function New-MediaItem {
+    if ($script:CsOk) { return (New-Object PptxTools.MediaItem) }
+    $o = New-Object PSObject
+    foreach ($p in @('Key','SourceFile','SourceName','EntryName','DisplayName','Kind','SizeText','SlideText','TempPath','OutputPath')) {
+        $o | Add-Member -MemberType NoteProperty -Name $p -Value ''
+    }
+    $o | Add-Member -MemberType NoteProperty -Name SizeBytes -Value 0
+    $o | Add-Member -MemberType NoteProperty -Name Selected -Value $true
+    $o | Add-Member -MemberType NoteProperty -Name ThumbImage -Value $null
+    return $o
+}
+
+# =====================================================================
+#  常量 / 全局
+# =====================================================================
+$script:OfficeExt = @('.pptx','.pptm','.ppsx','.ppsm','.potx','.potm')
+$script:VideoExt  = @('.mp4','.m4v','.mov','.wmv','.avi','.mpg','.mpeg','.mkv','.webm','.flv','.asf','.rmvb','.rm','.3gp','.ogv','.ts','.m2ts','.swf')
+$script:AudioExt  = @('.mp3','.wav','.wma','.m4a','.aac','.flac','.ogg','.oga','.opus','.aiff','.mid','.midi')
+$script:PreviewMaxBytes = 800MB
+
+$script:Items  = New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
+$script:KeySeq = 0
+$script:ScanErrors = New-Object System.Collections.ArrayList
+
+$script:TmpRoot = Join-Path $env:TEMP 'PPTXVideoExtractor'
+if (-not (Test-Path $script:TmpRoot)) { New-Item -ItemType Directory -Path $script:TmpRoot -Force | Out-Null }
+$script:TmpSession = Join-Path $script:TmpRoot ([guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $script:TmpSession -Force | Out-Null
+try {
+    Get-ChildItem -Path $script:TmpRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.CreationTime -lt (Get-Date).AddDays(-1) } |
+        ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+} catch { }
+
+# =====================================================================
+#  工具函数
+# =====================================================================
+function Format-Size {
+    param([long]$Bytes)
+    if ($Bytes -ge 1GB) { return ('{0:N2} GB' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:N1} MB' -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ('{0:N0} KB' -f ($Bytes / 1KB)) }
+    return ("$Bytes B")
+}
+
+# 运行日志：把"这台机器上到底走了哪条路、看到了什么"落到文件，
+# 用户不用截图，直接复制文本即可。
+function Write-RunLog {
+    param([string]$Message)
+    try {
+        if (-not (Test-Path -LiteralPath $script:TmpRoot)) { New-Item -ItemType Directory -Path $script:TmpRoot -Force | Out-Null }
+        $stamp = (Get-Date).ToString('HH:mm:ss')
+        Add-Content -LiteralPath (Join-Path $script:TmpRoot 'gui-last-run.log') -Value ("$stamp  $Message") -Encoding UTF8 -ErrorAction Stop
+    } catch { }
+}
+
+function Test-ZipAvailable {
+    try { [void][System.IO.Compression.ZipFile]; return $true }
+    catch {
+        try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop; return $true }
+        catch { return $false }
+    }
+}
+$script:UseZip = Test-ZipAvailable
+
+function Read-ZipText {
+    param($Zip, [string]$EntryName)
+    if (-not $Zip) { return $null }
+    $e = $Zip.GetEntry($EntryName)
+    if ($null -eq $e) { return $null }
+    try {
+        $s = $e.Open()
+        $r = New-Object System.IO.StreamReader($s, [System.Text.Encoding]::UTF8, $true)
+        $t = $r.ReadToEnd()
+        try { $r.Dispose() } catch { }
+        try { $s.Dispose() } catch { }
+        return $t
+    } catch { return $null }
+}
+
+function Read-Attr { param([string]$Tag, [string]$Attr)
+    $m = [regex]::Match($Tag, $Attr + '="([^"]*)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+
+function Get-MediaSlideMap {
+    param($Zip)
+    $map = @{}
+    try {
+        $pres = Read-ZipText $Zip 'ppt/presentation.xml'
+        $rels = Read-ZipText $Zip 'ppt/_rels/presentation.xml.rels'
+        if (-not $pres -or -not $rels) { return $map }
+
+        $ridMap = @{}
+        foreach ($m in [regex]::Matches($rels, '<Relationship\s[^>]*>', 'IgnoreCase')) {
+            $tag = $m.Value
+            $id = Read-Attr $tag 'Id'
+            $tg = Read-Attr $tag 'Target'
+            if ($id -and $tg) { $ridMap[$id] = $tg }
+        }
+
+        $order = New-Object System.Collections.ArrayList
+        foreach ($m in [regex]::Matches($pres, '<p:sldId\s[^>]*>', 'IgnoreCase')) {
+            $rid = Read-Attr $m.Value 'r:id'
+            if ($rid -and $ridMap.ContainsKey($rid)) {
+                $t = $ridMap[$rid] -replace '\\', '/'
+                $t = $t -replace '^/ppt/', ''
+                if ($t.StartsWith('ppt/')) { $t = $t.Substring(4) }
+                [void]$order.Add($t)
+            }
+        }
+        if ($order.Count -eq 0) {
+            foreach ($e in $Zip.Entries) {
+                if ($e.FullName -match '^ppt/slides/slide(\d+)\.xml$') { [void]$order.Add("slides/slide$($matches[1]).xml") }
+            }
+        }
+
+        for ($i = 0; $i -lt $order.Count; $i++) {
+            $part = [string]$order[$i]
+            if ($part -notmatch '^slides[^/]*/slide\d+\.xml$') { continue }
+            $dir  = ([System.IO.Path]::GetDirectoryName($part)) -replace '\\', '/'
+            $file = [System.IO.Path]::GetFileName($part)
+            $relName = "ppt/$dir/_rels/$file.rels"
+            $rt = Read-ZipText $Zip $relName
+            if (-not $rt) { continue }
+            foreach ($m in [regex]::Matches($rt, 'Target="([^"]+)"')) {
+                $tg = $m.Groups[1].Value
+                if ($tg -notmatch '(^|/)media/') { continue }
+                try {
+                    $baseUri = New-Object System.Uri("http://local/ppt/$dir/")
+                    $abs = (New-Object System.Uri($baseUri, $tg)).AbsolutePath.TrimStart('/')
+                } catch { continue }
+                if (-not $map.ContainsKey($abs)) { $map[$abs] = New-Object System.Collections.ArrayList }
+                $n = $i + 1
+                if (-not $map[$abs].Contains($n)) { [void]$map[$abs].Add($n) }
+            }
+        }
+    } catch { }
+    return $map
+}
+
+function ConvertTo-SafeFileName {
+    param([string]$Name)
+    $s = [regex]::Replace($Name, '[\\/:*?"<>|]', '_')
+    if ($s.Length -gt 80) { $s = $s.Substring(0, 80) }
+    return $s.Trim()
+}
+
+function Get-UniquePath {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return $Path }
+    $dir  = [System.IO.Path]::GetDirectoryName($Path)
+    $base = [System.IO.Path]::GetFileNameWithoutExtension($Path)
+    $ext  = [System.IO.Path]::GetExtension($Path)
+    $n = 2
+    while ($true) {
+        $cand = Join-Path $dir ($base + '_' + $n + $ext)
+        if (-not (Test-Path $cand)) { return $cand }
+        $n++
+        if ($n -gt 999) { return Join-Path $dir ($base + '_' + [guid]::NewGuid().ToString('N').Substring(0,6) + $ext) }
+    }
+}
+
+function Copy-ZipEntry {
+    param([string]$ZipPath, [string]$EntryName, [string]$DestFile)
+    $zip = $null
+    try {
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+        $e = $zip.GetEntry($EntryName)
+        if ($null -eq $e) { return $false }
+        $dir = [System.IO.Path]::GetDirectoryName($DestFile)
+        if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $fs = [System.IO.File]::Create($DestFile)
+        $st = $e.Open()
+        try { $st.CopyTo($fs) } finally { try { $st.Dispose() } catch { }; try { $fs.Dispose() } catch { } }
+        return $true
+    } catch { return $false }
+    finally { if ($zip) { try { $zip.Dispose() } catch { } } }
+}
+
+# =====================================================================
+#  XAML 界面  (loose XAML: 不能写 Click= 事件，事件全部在脚本里挂)
+# =====================================================================
+$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PPTX 视频提取器" Height="780" Width="1100"
+        MinHeight="620" MinWidth="900"
+        WindowStartupLocation="CenterScreen"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        Background="#F0F2F6" Foreground="#1F2430" AllowDrop="True">
+  <Window.Resources>
+    <DrawingImage x:Key="DefaultThumb">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#FFE2E7EF">
+            <GeometryDrawing.Geometry>
+              <RectangleGeometry Rect="0,0,320,180" />
+            </GeometryDrawing.Geometry>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#FFB6C2D4">
+            <GeometryDrawing.Geometry>
+              <EllipseGeometry Center="160,90" RadiusX="44" RadiusY="44" />
+            </GeometryDrawing.Geometry>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#FF8A99AD">
+            <GeometryDrawing.Geometry>
+              <PathGeometry Figures="M147,68 L184,90 L147,112 Z" />
+            </GeometryDrawing.Geometry>
+          </GeometryDrawing>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <Style TargetType="Button">
+      <Setter Property="Height" Value="30" />
+      <Setter Property="Padding" Value="14,0" />
+      <Setter Property="Margin" Value="6,0,0,0" />
+      <Setter Property="Background" Value="#FFFFFF" />
+      <Setter Property="Foreground" Value="#1F2430" />
+      <Setter Property="BorderBrush" Value="#D6DCE6" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="BorderBrush" Value="#D6DCE6" />
+      <Setter Property="Background" Value="#F7F9FC" />
+      <Setter Property="Foreground" Value="#1F2430" />
+      <Setter Property="CaretBrush" Value="#2563EB" />
+    </Style>
+    <!-- 复选框：WPF 主题默认把前景设成系统 ControlTextBrush（黑），
+         在深色背景上完全看不清，这里统一改成浅色。 -->
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#1F2430" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Margin" Value="0" />
+    </Style>
+    <Style TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#1F2430" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style TargetType="GroupBox">
+      <Setter Property="Foreground" Value="#2563EB" />
+    </Style>
+    <!-- 下拉列表项：弹出层默认是白底，这里压暗并用浅色文字，避免和深色主题冲突。
+         （ComboBox 收起状态保持系统默认的白底黑字，那处本来就清晰可读，不去动它，
+           免得出现"浅色字压在白底上"反而看不清。） -->
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="#1F2430" />
+      <Setter Property="Background" Value="#F7F9FC" />
+      <Setter Property="Padding" Value="8,4" />
+      <Style.Triggers>
+        <Trigger Property="IsHighlighted" Value="True">
+          <Setter Property="Background" Value="#DCE7FB" />
+          <Setter Property="Foreground" Value="#FFFFFF" />
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="SmallButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Height" Value="24" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="Margin" Value="0,0,6,0" />
+      <Setter Property="Foreground" Value="#1F2430" />
+      <Setter Property="Background" Value="#FFFFFF" />
+      <Setter Property="FontSize" Value="11" />
+    </Style>
+    <Style x:Key="CardButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="Margin" Value="0,8,6,0" />
+      <Setter Property="Foreground" Value="#1F2430" />
+      <Setter Property="Background" Value="#FFFFFF" />
+      <Setter Property="FontSize" Value="11" />
+    </Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Height" Value="34" />
+      <Setter Property="Padding" Value="22,0" />
+      <Setter Property="Foreground" Value="White" />
+      <Setter Property="Background" Value="#FF1F6FEB" />
+      <Setter Property="BorderBrush" Value="#FF1F6FEB" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </Window.Resources>
+
+  <Grid Margin="14">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <GroupBox Grid.Row="0" Header=" 第 1 步：选择 PowerPoint 文件（可直接把文件或文件夹拖到窗口里） "
+              Padding="8" Margin="0,0,0,8" BorderBrush="#E2E7EF" Background="#FFFFFF" Foreground="#2563EB">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="txtSource" Grid.Column="0" Height="30" Padding="6,0" />
+        <Button x:Name="btnPickFiles" Grid.Column="1" Content="选择文件" />
+        <Button x:Name="btnPickFolder" Grid.Column="2" Content="选择文件夹" />
+        <Button x:Name="btnScan" Grid.Column="3" Content="重新扫描" />
+      </Grid>
+    </GroupBox>
+
+    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
+      <TextBlock Text="视图：" VerticalAlignment="Center" Foreground="#78849A" />
+      <Button x:Name="btnViewGrid" Content="缩略图" />
+      <Button x:Name="btnViewList" Content="详细列表" />
+      <Border Width="1" Background="#FFD6DCE6" Margin="12,4" />
+      <Button x:Name="btnSelAll" Content="全选" />
+      <Button x:Name="btnSelNone" Content="全不选" />
+      <Button x:Name="btnSelVideo" Content="只选视频" />
+      <TextBlock VerticalAlignment="Center" Margin="16,0,0,0" Foreground="#78849A">
+        <Run Text="共 " /><Run x:Name="runCount" Text="0" FontWeight="SemiBold" /><Run Text=" 个媒体，已勾 " /><Run x:Name="runSel" Text="0" FontWeight="SemiBold" /><Run Text=" 个" />
+      </TextBlock>
+      <Border Width="1" Background="#FFD6DCE6" Margin="16,4" />
+      <!-- 已提取的视频列表：托盘版自动提取到缓存的视频，从这个入口查看。
+           放在工具条最右侧、关于按钮左边，用蓝色描边+加粗让它显眼。 -->
+      <Button x:Name="btnExtracted" Content="已提取的视频列表"
+              FontWeight="SemiBold" Foreground="#2563EB" BorderBrush="#93B4F5" />
+      <!-- 版本号留空由代码填（读 AppInfo.ps1），避免和别处写死的版本号对不上 -->
+      <TextBlock x:Name="runVer" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="#84909F" />
+      <Button x:Name="btnAbout" Content="关于" />
+    </StackPanel>
+
+    <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#E2E7EF" BorderThickness="1" CornerRadius="4">
+      <Grid>
+        <Grid x:Name="panelEmpty" Visibility="Collapsed" Background="#FFFFFF">
+          <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+            <TextBlock Text="把 .pptx 文件拖进窗口，或点上面的「选择文件 / 选择文件夹」"
+                       FontSize="15" Foreground="#84909F" HorizontalAlignment="Center" />
+            <TextBlock Text="支持 .pptx / .pptm / .ppsx，可选择文件夹批量扫描"
+                       FontSize="12" Foreground="#9AA4B2" Margin="0,6,0,0" HorizontalAlignment="Center" />
+          </StackPanel>
+        </Grid>
+
+        <ListBox x:Name="lstGrid" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 Background="Transparent" BorderThickness="0" Padding="2">
+          <ListBox.ItemsPanel>
+            <ItemsPanelTemplate>
+              <WrapPanel />
+            </ItemsPanelTemplate>
+          </ListBox.ItemsPanel>
+          <ListBox.ItemContainerStyle>
+            <Style TargetType="ListBoxItem">
+              <Setter Property="Padding" Value="0" />
+              <Setter Property="Margin" Value="3" />
+              <Setter Property="BorderThickness" Value="0" />
+              <Setter Property="Background" Value="Transparent" />
+            </Style>
+          </ListBox.ItemContainerStyle>
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <Border Width="192" Margin="2" Padding="8" Background="#F7F9FC"
+                      BorderBrush="#E2E7EF" BorderThickness="1" CornerRadius="6">
+                <Border.Effect>
+                  <DropShadowEffect Color="#22000000" BlurRadius="6" ShadowDepth="1" Opacity="0.25" />
+                </Border.Effect>
+                <Grid>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="108" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                  </Grid.RowDefinitions>
+
+                  <Border Grid.Row="0" Background="#FFEDF0F4" CornerRadius="3" Height="108" ClipToBounds="True">
+                    <Grid>
+                      <Image Source="{Binding ThumbImage}" Stretch="UniformToFill" />
+                      <Border HorizontalAlignment="Right" VerticalAlignment="Top"
+                              Background="#99000000" Padding="6,2">
+                        <TextBlock Text="{Binding SizeText}" Foreground="White" FontSize="10" />
+                      </Border>
+                    </Grid>
+                  </Border>
+
+                  <TextBlock Grid.Row="1" Text="{Binding DisplayName}" Margin="0,8,0,0" FontSize="12"
+                             FontWeight="SemiBold" Foreground="#1F2430" TextTrimming="CharacterEllipsis"
+                             ToolTip="{Binding DisplayName}" />
+                  <TextBlock Grid.Row="2" Foreground="#4A5464" FontSize="11">
+                    <Run Text="{Binding Kind}" /><Run Text=" · " /><Run Text="{Binding SlideText}" />
+                  </TextBlock>
+                  <TextBlock Grid.Row="3" Text="{Binding SourceName, StringFormat=来自 {0}}"
+                             Foreground="#84909F" FontSize="10" TextTrimming="CharacterEllipsis" />
+                  <StackPanel Grid.Row="4" Orientation="Horizontal">
+                    <CheckBox Content="提取" IsChecked="{Binding Selected}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <Button Content="▶ 播放" Tag="Play" Style="{StaticResource CardButton}" />
+                    <Button Content="打开位置" Tag="Reveal" Style="{StaticResource CardButton}" />
+                  </StackPanel>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+
+        <ListView x:Name="lvMedia" Visibility="Collapsed" BorderThickness="0"
+                  Background="#FFFFFF" Foreground="#1F2430">
+          <ListView.ItemContainerStyle>
+            <Style TargetType="ListViewItem">
+              <Setter Property="Background" Value="#FFFFFF" />
+              <Setter Property="Foreground" Value="#1F2430" />
+              <Setter Property="BorderThickness" Value="0" />
+              <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                  <Setter Property="Background" Value="#E8F0FE" />
+                </Trigger>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter Property="Background" Value="#F2F5FA" />
+                </Trigger>
+              </Style.Triggers>
+            </Style>
+          </ListView.ItemContainerStyle>
+          <ListView.View>
+            <GridView>
+              <GridView.ColumnHeaderContainerStyle>
+                <Style TargetType="GridViewColumnHeader">
+                  <Setter Property="Background" Value="#F7F9FC" />
+                  <Setter Property="Foreground" Value="#7E8898" />
+                  <Setter Property="BorderBrush" Value="#E2E7EF" />
+                  <Setter Property="BorderThickness" Value="0,0,1,1" />
+                  <Setter Property="Padding" Value="8,6" />
+                </Style>
+              </GridView.ColumnHeaderContainerStyle>
+              <GridViewColumn Width="48">
+                <GridViewColumn.Header>提取</GridViewColumn.Header>
+                <GridViewColumn.CellTemplate>
+                  <DataTemplate>
+                    <CheckBox IsChecked="{Binding Selected}" HorizontalAlignment="Center" />
+                  </DataTemplate>
+                </GridViewColumn.CellTemplate>
+              </GridViewColumn>
+              <GridViewColumn Width="74">
+                <GridViewColumn.Header>预览</GridViewColumn.Header>
+                <GridViewColumn.CellTemplate>
+                  <DataTemplate>
+                    <Border Width="64" Height="38" Background="#FFEDF0F4" CornerRadius="2">
+                      <Image Source="{Binding ThumbImage}" Stretch="Uniform" />
+                    </Border>
+                  </DataTemplate>
+                </GridViewColumn.CellTemplate>
+              </GridViewColumn>
+              <GridViewColumn Header="文件名" DisplayMemberBinding="{Binding DisplayName}" Width="200" />
+              <GridViewColumn Header="类型" DisplayMemberBinding="{Binding Kind}" Width="50" />
+              <GridViewColumn Header="大小" DisplayMemberBinding="{Binding SizeText}" Width="80" />
+              <GridViewColumn Header="位置" DisplayMemberBinding="{Binding SlideText}" Width="120" />
+              <GridViewColumn Header="来源 PPT" DisplayMemberBinding="{Binding SourceName}" Width="160" />
+              <GridViewColumn Header="操作" Width="160">
+                <GridViewColumn.CellTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal">
+                      <Button Content="播放" Tag="Play" Style="{StaticResource SmallButton}" />
+                      <Button Content="打开位置" Tag="Reveal" Style="{StaticResource SmallButton}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </GridViewColumn.CellTemplate>
+              </GridViewColumn>
+            </GridView>
+          </ListView.View>
+        </ListView>
+      </Grid>
+    </Border>
+
+    <GroupBox Grid.Row="3" Header=" 第 2 步：保存到 " Padding="8" Margin="0,10,0,0"
+              BorderBrush="#E2E7EF" Background="#FFFFFF" Foreground="#2563EB">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid Grid.Row="0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <TextBox x:Name="txtOut" Grid.Column="0" Height="30" Padding="6,0" />
+          <Button x:Name="btnOutBrowse" Grid.Column="1" Content="浏览..." />
+        </Grid>
+        <WrapPanel Grid.Row="1" Margin="0,8,0,0">
+          <TextBlock Text="文件命名：" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="#4A5464" />
+          <ComboBox x:Name="cmbNaming" Width="190" Height="28" SelectedIndex="2" VerticalContentAlignment="Center">
+            <ComboBoxItem Content="原文件名" />
+            <ComboBoxItem Content="PPT名_文件名" />
+            <ComboBoxItem Content="PPT名_页码_文件名" />
+          </ComboBox>
+          <CheckBox x:Name="chkAudio" Content="同时提取音频" Margin="18,0,0,0" VerticalAlignment="Center" />
+          <CheckBox x:Name="chkOpenFolder" Content="完成后打开文件夹" IsChecked="True" Margin="18,0,0,0" VerticalAlignment="Center" />
+        </WrapPanel>
+      </Grid>
+    </GroupBox>
+
+    <Grid Grid.Row="4" Margin="0,12,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <TextBlock Grid.Column="0" Text="状态：" VerticalAlignment="Center" Foreground="#78849A" />
+      <TextBlock x:Name="txtStatus" Grid.Column="1" Text="就绪。请选择 PPTX 文件，或把它拖到窗口里。"
+                 VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#4A5464" />
+      <ProgressBar x:Name="pbMain" Grid.Column="2" Width="170" Height="14" Margin="10,0" VerticalAlignment="Center" Minimum="0" Maximum="100" Background="#F7F9FC" BorderBrush="#E2E7EF" Foreground="#2563EB" />
+      <Button x:Name="btnExtract" Grid.Column="3" Content="提取选中项" Style="{StaticResource Primary}" Width="140" />
+    </Grid>
+  </Grid>
+</Window>
+'@
+
+try {
+    $reader = New-Object System.Xml.XmlNodeReader ([xml]$xaml)
+    $script:win = [Windows.Markup.XamlReader]::Load($reader)
+} catch {
+    try {
+        [System.Windows.Forms.MessageBox]::Show(
+            "界面初始化失败：`n$($_.Exception.Message)`n`n请确认已安装 .NET Framework 3.5 或 4.x。",
+            $script:AppName, 'OK', 'Error') | Out-Null
+    } catch { Write-Host "界面初始化失败: $($_.Exception.Message)" }
+    exit 1
+}
+
+$script:ui = @{}
+foreach ($n in @('txtSource','btnPickFiles','btnPickFolder','btnScan','btnViewGrid','btnViewList','btnSelAll','btnSelNone',
+                 'btnSelVideo','runCount','runSel','lstGrid','lvMedia','txtOut','btnOutBrowse','cmbNaming','chkAudio',
+                 'chkOpenFolder','txtStatus','pbMain','btnExtract','panelEmpty','btnAbout','btnExtracted','runVer')) {
+    $script:ui[$n] = $script:win.FindName($n)
+}
+
+# ---- 版本号统一从 AppInfo.ps1 写入（XAML 里没法插值，只能加载后覆盖）----
+# 这样窗口标题和工具条的版本号永远不会跟 AppInfo.ps1 对不上。
+try {
+    $verText = 'v' + $script:AppVersion + '  ·  ' + $script:AppAuthor
+    $script:win.Title = $script:AppName + '  v' + $script:AppVersion
+    if ($script:ui.runVer) { $script:ui.runVer.Text = $verText }
+} catch { }
+
+# 默认占位图
+$script:DefThumb = $null
+try {
+    $tmp = $script:win.Resources['DefaultThumb']
+    if ($tmp -and $tmp.CanFreeze) { $tmp.Freeze() }
+    $script:DefThumb = $tmp
+} catch { }
+
+$script:ui.lstGrid.ItemsSource = $script:Items
+$script:ui.lvMedia.ItemsSource = $script:Items
+$script:ui.btnExtract.IsEnabled = $false
+
+# =====================================================================
+#  UI 辅助
+# =====================================================================
+function Update-Count {
+    $sel = @($script:Items | Where-Object { $_.Selected }).Count
+    $script:ui.runCount.Text = [string]$script:Items.Count
+    $script:ui.runSel.Text = [string]$sel
+    $script:ui.panelEmpty.Visibility = $(if ($script:Items.Count -eq 0) { 'Visible' } else { 'Collapsed' })
+}
+$null = $script:Items.add_CollectionChanged({ Update-Count })
+
+function Invoke-PumpUI {
+    try {
+        $frame = New-Object System.Windows.Threading.DispatcherFrame
+        $act = [System.Action]{ $frame.Continue = $false }
+        $null = $script:win.Dispatcher.BeginInvoke(
+            [System.Windows.Threading.DispatcherPriority]::Background, $act)
+        [System.Windows.Threading.Dispatcher]::PushFrame($frame)
+    } catch {
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+    }
+}
+
+# =====================================================================
+#  扫描
+# =====================================================================
+function Get-TargetFiles {
+    param([string[]]$Paths)
+    $res = New-Object System.Collections.ArrayList
+    foreach ($p in $Paths) {
+        if (-not $p) { continue }
+        $raw = $p
+        $p = $p.Trim().Trim('"')
+        # 路径被截断/损坏时（例如只剩一个盘符 C:）直接记录并跳过，避免后面报"找不到文件"
+        if ($p.Length -lt 4 -or $p -notmatch '[:\\/]') {
+            [void]$script:ScanErrors.Add("跳过一个无效的路径：$raw")
+            Write-RunLog ('  !! 无效路径，已跳过：' + $raw)
+            continue
+        }
+        if (-not (Test-Path -LiteralPath $p)) {
+            [void]$script:ScanErrors.Add("路径不存在，已跳过：$p")
+            Write-RunLog ('  !! 路径不存在，已跳过：' + $p)
+            continue
+        }
+        if (Test-Path $p -PathType Container) {
+            Get-ChildItem -LiteralPath $p -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($script:OfficeExt -contains $_.Extension.ToLower()) { [void]$res.Add($_.FullName) }
+            }
+        } elseif (Test-Path $p -PathType Leaf) {
+            $ext = [System.IO.Path]::GetExtension($p).ToLower()
+            if ($script:OfficeExt -contains $ext) { [void]$res.Add($p) }
+        }
+    }
+    # 前置的一元逗号可防止返回值被 PowerShell 解包成标量（只有 1 个文件时尤其重要）
+    return ,@($res | Select-Object -Unique)
+}
+
+# 把 PPTX 复制成"隐藏的临时副本"，后续所有读取都针对副本，
+# 这样既不长时间占用原文件（PPT 正开着也能处理），也不会改动它。
+# 复制失败时回退为直接使用原文件。
+function New-HiddenCopy {
+    param([string]$File, [int]$Index)
+    try {
+        $copyDir = Join-Path $script:TmpSession 'src'
+        if (-not (Test-Path -LiteralPath $copyDir)) { New-Item -ItemType Directory -Path $copyDir -Force | Out-Null }
+        $dest = Join-Path $copyDir ($Index.ToString() + '_' + (ConvertTo-SafeFileName ([System.IO.Path]::GetFileName($File))))
+        Copy-Item -LiteralPath $File -Destination $dest -Force -ErrorAction Stop
+        try {
+            $fi = Get-Item -LiteralPath $dest -Force
+            $fi.Attributes = ($fi.Attributes -bor [System.IO.FileAttributes]::Hidden)
+        } catch { }
+        return $dest
+    } catch { return $File }
+}
+
+# 提取完成后立刻删除全部隐藏副本（释放磁盘空间）
+function Remove-SourceCopies {
+    $copyDir = Join-Path $script:TmpSession 'src'
+    if (Test-Path -LiteralPath $copyDir) {
+        try { Remove-Item -LiteralPath $copyDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    }
+}
+
+function Add-MediaFromZip {
+    param([string]$File, [string]$DisplayName)
+    $added = 0
+    $zip = $null
+    $show = [System.IO.Path]::GetFileName($File)
+    try { $zip = [System.IO.Compression.ZipFile]::OpenRead($File) }
+    catch {
+        # 失败原因 + 完整路径都记下来，扫描结束后会展示，方便一眼看出路径是否被截断
+        $exists = Test-Path -LiteralPath $File
+        $fullInfo = ''
+        try { $fullInfo = "  完整路径：$File`n  该路径存在：$exists" } catch { }
+        [void]$script:ScanErrors.Add(
+            "$show ：打不开压缩包（不是有效的 .pptx，或文件已加密/损坏）`n$fullInfo`n  原因：$($_.Exception.Message)")
+        Write-RunLog ("  !! ZipFile 打不开：" + $File + "  存在=" + $exists)
+        return 0
+    }
+    try {
+        $allEntries  = @($zip.Entries)
+        $mediaEntries = @($allEntries | Where-Object { $_.FullName -like 'ppt/media/*' -and -not $_.FullName.EndsWith('/') })
+        Write-RunLog ("  zip 条目总数 = " + $allEntries.Count + " ；ppt/media 下 = " + $mediaEntries.Count)
+        foreach ($me in $mediaEntries) { Write-RunLog ("    - " + $me.FullName + "   " + $me.Length + " bytes") }
+        if ($mediaEntries.Count -eq 0) {
+            [void]$script:ScanErrors.Add("$show ：压缩包里没有 ppt/media/（共 $($allEntries.Count) 个条目）——视频很可能是以链接方式插入的")
+        }
+        $slideMap = Get-MediaSlideMap $zip
+        $pptName = if ($DisplayName) { [System.IO.Path]::GetFileNameWithoutExtension($DisplayName) }
+                   else { [System.IO.Path]::GetFileNameWithoutExtension($File) }
+        foreach ($e in $zip.Entries) {
+            $full = $e.FullName
+            # 大小写不敏感匹配，避免 PPT/media 之类的写法被漏掉
+            if ($full -notmatch '(?i)^ppt/media/') { continue }
+            if ($full.EndsWith('/')) { continue }
+            $ext = [System.IO.Path]::GetExtension($full).ToLower()
+            if ([string]::IsNullOrEmpty($ext)) { continue }
+            $isVideo = ($script:VideoExt  -contains $ext)
+            $isAudio = ($script:AudioExt  -contains $ext)
+            if (-not $isVideo -and -not $isAudio) { continue }
+
+            $pages = ''
+            if ($slideMap.ContainsKey($full)) {
+                $arr = @($slideMap[$full] | Sort-Object)
+                $pages = ($arr -join ', ')
+            }
+
+            $script:KeySeq++
+            $it = New-MediaItem
+            $it.Key         = [string]$script:KeySeq
+            $it.SourceFile  = $File
+            $it.SourceName  = $pptName
+            $it.EntryName   = $full
+            $it.DisplayName = [System.IO.Path]::GetFileName($full)
+            $it.Kind        = $(if ($isVideo) { '视频' } else { '音频' })
+            $it.SizeBytes   = $e.Length
+            $it.SizeText    = Format-Size $e.Length
+            $it.SlideText   = $(if ($pages) { "第 $pages 页" } else { '未引用' })
+            $it.TempPath    = ''
+            $it.OutputPath  = ''
+            $it.ThumbImage  = $script:DefThumb
+            $it.Selected    = $isVideo
+            [void]$script:Items.Add($it)
+            $added++
+        }
+
+        # 一个都没匹配上时，把「实际读到了什么」写进诊断，便于判断是过滤规则问题还是读取问题
+        if ($added -eq 0) {
+            if ($mediaEntries.Count -eq 0) {
+                [void]$script:ScanErrors.Add(
+                    "$show ：压缩包里没有 ppt/media/（共 $($allEntries.Count) 个条目）`n  判断：这个文件没有嵌入任何媒体，视频多半是「链接/联机视频」方式插入的")
+            } else {
+                $list = @()
+                foreach ($me in $mediaEntries) { $list += ($me.FullName + '  ' + (Format-Size $me.Length)) }
+                $shown = ($list -join "`n  ")
+                [void]$script:ScanErrors.Add(
+                    "$show ：ppt/media/ 下有 $($mediaEntries.Count) 个文件，但都不是音视频扩展名`n  $shown")
+            }
+        }
+    } finally { if ($zip) { try { $zip.Dispose() } catch { } } }
+    return $added
+}
+
+# 从已解压的目录里解析"媒体 -> 页码"（tar / Shell 解压后走这条路）
+function Get-MediaSlideMapFromDir {
+    param([string]$Root)
+    $map = @{}
+    try {
+        $presPath = Join-Path $Root 'ppt\presentation.xml'
+        $relsPath = Join-Path $Root 'ppt\_rels\presentation.xml.rels'
+        $pres = ''
+        $rels = ''
+        if (Test-Path -LiteralPath $presPath) { $pres = [System.IO.File]::ReadAllText($presPath) }
+        if (Test-Path -LiteralPath $relsPath) { $rels = [System.IO.File]::ReadAllText($relsPath) }
+        if (-not $pres -or -not $rels) { return $map }
+
+        $ridMap = @{}
+        foreach ($m in [regex]::Matches($rels, '<Relationship\s[^>]*>', 'IgnoreCase')) {
+            $id = Read-Attr $m.Value 'Id'
+            $tg = Read-Attr $m.Value 'Target'
+            if ($id -and $tg) { $ridMap[$id] = $tg }
+        }
+        $order = New-Object System.Collections.ArrayList
+        foreach ($m in [regex]::Matches($pres, '<p:sldId\s[^>]*>', 'IgnoreCase')) {
+            $rid = Read-Attr $m.Value 'r:id'
+            if ($rid -and $ridMap.ContainsKey($rid)) {
+                $t = $ridMap[$rid] -replace '\\', '/'
+                $t = $t -replace '^/ppt/', ''
+                if ($t.StartsWith('ppt/')) { $t = $t.Substring(4) }
+                [void]$order.Add($t)
+            }
+        }
+        for ($i = 0; $i -lt $order.Count; $i++) {
+            $part = [string]$order[$i]
+            if ($part -notmatch '^slides[^/]*/slide\d+\.xml$') { continue }
+            $relFile = Join-Path $Root ("ppt\" + ($part -replace '/', '\') + ".rels")
+            if (-not (Test-Path -LiteralPath $relFile)) { continue }
+            $rt = ''
+            try { $rt = [System.IO.File]::ReadAllText($relFile) } catch { $rt = '' }
+            if (-not $rt) { continue }
+            foreach ($mm in [regex]::Matches($rt, 'Target="([^"]+)"')) {
+                $tg = $mm.Groups[1].Value
+                if ($tg -notmatch '(^|/)media/') { continue }
+                $fileName = $tg.Substring($tg.LastIndexOf('/') + 1)
+                $key = 'ppt/media/' + $fileName
+                if (-not $map.ContainsKey($key)) { $map[$key] = New-Object System.Collections.ArrayList }
+                $n = $i + 1
+                if (-not $map[$key].Contains($n)) { [void]$map[$key].Add($n) }
+            }
+        }
+    } catch { }
+    return $map
+}
+
+# 用系统自带 tar.exe 解压（在受限机器上比 Shell.Application 可靠得多）
+function Add-MediaFromTar {
+    param([string]$File, [string]$DisplayName)
+    $added = 0
+    $tarPath = $null
+    try { $tarPath = (Get-Command tar.exe -ErrorAction Stop).Source } catch { $tarPath = $null }
+    if (-not $tarPath) {
+        $cand = Join-Path $env:windir 'System32\tar.exe'
+        if (Test-Path -LiteralPath $cand) { $tarPath = $cand }
+    }
+    if (-not $tarPath) { Write-RunLog '  tar.exe 不存在，跳过 tar 方式'; return 0 }
+
+    $dir = Join-Path $script:TmpSession ('tar_' + [guid]::NewGuid().ToString('N').Substring(0,8))
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'cmd.exe'
+        $psi.Arguments = "/c `"`"$tarPath`" -xf `"$File`" -C `"$dir`"`""
+        $psi.WindowStyle = 'Hidden'
+        $psi.UseShellExecute = $false
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) {
+            Write-RunLog ("  tar 解压返回码 = " + $proc.ExitCode + "  目标文件 = " + $File + "  存在=" + (Test-Path -LiteralPath $File))
+            return 0
+        }
+    } catch {
+        Write-RunLog ("  tar 解压异常：" + $_.Exception.Message)
+        return 0
+    }
+
+    $mediaDir = Join-Path $dir 'ppt\media'
+    if (-not (Test-Path -LiteralPath $mediaDir)) { return 0 }
+
+    $slideMap = Get-MediaSlideMapFromDir $dir
+    $showName = if ($DisplayName) { [System.IO.Path]::GetFileNameWithoutExtension($DisplayName) }
+                else { [System.IO.Path]::GetFileNameWithoutExtension($File) }
+
+    foreach ($f in Get-ChildItem -LiteralPath $mediaDir -File -ErrorAction SilentlyContinue) {
+        $ext = $f.Extension.ToLower()
+        $isVideo = ($script:VideoExt -contains $ext)
+        $isAudio = ($script:AudioExt -contains $ext)
+        if (-not $isVideo -and -not $isAudio) { continue }
+        $key = 'ppt/media/' + $f.Name
+        $pages = ''
+        if ($slideMap.ContainsKey($key)) { $pages = (@($slideMap[$key] | Sort-Object) -join ', ') }
+        $script:KeySeq++
+        $it = New-MediaItem
+        $it.Key         = [string]$script:KeySeq
+        $it.SourceFile  = $File
+        $it.SourceName  = $showName
+        $it.EntryName   = 'ppt/media/' + $f.Name
+        $it.DisplayName = $f.Name
+        $it.Kind        = $(if ($isVideo) { '视频' } else { '音频' })
+        $it.SizeBytes   = $f.Length
+        $it.SizeText    = Format-Size $f.Length
+        $it.SlideText   = $(if ($pages) { "第 $pages 页" } else { '未引用' })
+        $it.TempPath    = $f.FullName
+        $it.OutputPath  = ''
+        $it.ThumbImage  = $script:DefThumb
+        $it.Selected    = $isVideo
+        [void]$script:Items.Add($it)
+        $added++
+    }
+    Write-RunLog ("  tar 方式拿到 " + $added + " 条")
+    return $added
+}
+
+function Add-MediaFromCom {
+    param([string]$File, [string]$DisplayName)
+    $added = 0
+    $safe = ConvertTo-SafeFileName ([System.IO.Path]::GetFileNameWithoutExtension($File))
+    if ($DisplayName) { $showName = [System.IO.Path]::GetFileNameWithoutExtension($DisplayName) } else { $showName = $safe }
+    $dir  = Join-Path $script:TmpSession ('exp_' + [guid]::NewGuid().ToString('N').Substring(0,8) + '_' + $safe)
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $show = [System.IO.Path]::GetFileName($File)
+    try {
+        $sh = New-Object -ComObject Shell.Application
+        $dst = $sh.Namespace($dir)
+        $src = $sh.Namespace($File)
+        if ($null -eq $src) {
+            $srcExists = Test-Path -LiteralPath $File
+            [void]$script:ScanErrors.Add("$show ：Shell 方式打不开这个压缩包（副本和原文件都打不开）`n  完整路径：$File`n  该路径存在：$srcExists")
+            Write-RunLog ("  !! Shell 打不开：" + $File + "  存在=" + $srcExists)
+            return 0
+        }
+        $dst.CopyHere($src.Items(), 1556)
+
+        # 解压是异步的。大文件（几十 MB 的视频）远超原来的 400 毫秒，
+        # 必须轮询等待：等 ppt\media 出现、文件数达标、且总字节连续多次不再变化。
+        $mediaDirWait = Join-Path $dir 'ppt\media'
+        $deadline = (Get-Date).AddSeconds(90)
+        $lastTotal = -1
+        $stableCount = 0
+        $waited = 0
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 700
+            $waited += 0.7
+            $curTotal = 0
+            if (Test-Path -LiteralPath $mediaDirWait) {
+                Get-ChildItem -LiteralPath $mediaDirWait -File -ErrorAction SilentlyContinue |
+                    ForEach-Object { $curTotal += $_.Length }
+            }
+            if ($curTotal -gt 0 -and $curTotal -eq $lastTotal) {
+                $stableCount++
+                if ($stableCount -ge 3) { break }
+            } else { $stableCount = 0 }
+            $lastTotal = $curTotal
+            Invoke-PumpUI
+        }
+        Write-RunLog ("COM 解压等待：" + [Math]::Round($waited, 1) + " 秒，拿到 " + $(if (Test-Path -LiteralPath $mediaDirWait) { @(Get-ChildItem -LiteralPath $mediaDirWait -File -ErrorAction SilentlyContinue).Count } else { 0 }) + " 个文件，共 $lastTotal 字节")
+    } catch {
+        [void]$script:ScanErrors.Add("$show ：Shell 方式解压失败`n  原因：$($_.Exception.Message)")
+    }
+    $mediaDir = Join-Path $dir 'ppt\media'
+    if (-not (Test-Path -LiteralPath $mediaDir)) {
+        [void]$script:ScanErrors.Add("$show ：Shell 方式解压后没有 ppt/media 目录（等待了约 90 秒仍没出现；文件可能已加密或不是新版格式）")
+        return 0
+    }
+    foreach ($f in Get-ChildItem -LiteralPath $mediaDir -File -ErrorAction SilentlyContinue) {
+        $ext = $f.Extension.ToLower()
+        $isVideo = ($script:VideoExt -contains $ext)
+        $isAudio = ($script:AudioExt -contains $ext)
+        if (-not $isVideo -and -not $isAudio) { continue }
+        $script:KeySeq++
+        $it = New-MediaItem
+        $it.Key         = [string]$script:KeySeq
+        $it.SourceFile  = $File
+        $it.SourceName  = $showName
+        $it.EntryName   = 'ppt/media/' + $f.Name
+        $it.DisplayName = $f.Name
+        $it.Kind        = $(if ($isVideo) { '视频' } else { '音频' })
+        $it.SizeBytes   = $f.Length
+        $it.SizeText    = Format-Size $f.Length
+        $it.SlideText   = '预览副本'
+        $it.TempPath    = $f.FullName
+        $it.OutputPath  = ''
+        $it.ThumbImage  = $script:DefThumb
+        $it.Selected    = $isVideo
+        [void]$script:Items.Add($it)
+        $added++
+    }
+    return $added
+}
+
+# =====================================================================
+#  后台缩略图 Worker
+# =====================================================================
+$script:TaskQueue   = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$script:ResultQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$script:WorkerPs    = $null
+$script:WorkerRs    = $null
+
+function Start-ThumbWorker {
+    param([string]$CsCode)
+    if (-not $script:CsOk) { return }
+    try {
+        $rs = [runspacefactory]::CreateRunspace()
+        try { $rs.ApartmentState = [System.Threading.ApartmentState]::STA } catch { }
+        $rs.Open()
+        $ps = [powershell]::Create()
+        $ps.Runspace = $rs
+        $script:WorkerPs = $ps
+        $script:WorkerRs = $rs
+
+        $code = {
+            param($Cs, $Queue, $Results, $Tmp)
+            try { Add-Type -AssemblyName System.Drawing -ErrorAction Stop } catch { }
+            try { Add-Type -TypeDefinition $Cs -ReferencedAssemblies @('System.Drawing.dll') -ErrorAction Stop } catch { }
+            while ($true) {
+                $msg = $null
+                if ($Queue.TryDequeue([ref]$msg)) {
+                    if ($msg -eq '__EXIT__') { break }
+                    $parts = $msg -split '\|', 3
+                    if ($parts.Count -lt 3) { continue }
+                    $key = $parts[0]; $src = $parts[1]; $entry = $parts[2]
+                    $dest = Join-Path $Tmp ('k' + $key + [System.IO.Path]::GetExtension($entry))
+                    $ok = $false
+                    try {
+                        if (-not (Test-Path -LiteralPath $dest)) {
+                            $zip = [System.IO.Compression.ZipFile]::OpenRead($src)
+                            try {
+                                $e = $zip.GetEntry($entry)
+                                if ($e) {
+                                    $fs = [System.IO.File]::Create($dest)
+                                    $st = $e.Open()
+                                    try { $st.CopyTo($fs) }
+                                    finally { try { $st.Dispose() } catch { }; try { $fs.Dispose() } catch { } }
+                                }
+                            } finally { $zip.Dispose() }
+                        }
+                        if ((Test-Path -LiteralPath $dest) -and ((Get-Item -LiteralPath $dest).Length -gt 0)) {
+                            $jpg = Join-Path $Tmp ('k' + $key + '.jpg')
+                            # Save 现在返回状态串而不是 bool：icon-only 表示
+                            # "播放器只肯给图标"，那种情况下生成的自绘占位图也算
+                            # 成功（列表里有图可看），所以只要不是 fail 就入队。
+                            $st = [PptxTools.Thumbs]::Save($dest, $jpg, 320, 180)
+                            if ($st -ne [PptxTools.Thumbs]::R_FAIL) {
+                                $Results.Enqueue($key + '|' + $jpg + '|' + $dest)
+                                $ok = $true
+                            }
+                        }
+                    } catch { }
+                    if (-not $ok) { $Results.Enqueue($key + '||') }
+                } else { Start-Sleep -Milliseconds 150 }
+            }
+        }
+        $null = $ps.AddScript($code).AddArgument($CsCode).AddArgument($script:TaskQueue).AddArgument($script:ResultQueue).AddArgument($script:TmpSession)
+        $null = $ps.BeginInvoke()
+    } catch { }
+}
+
+function Start-PreviewQueue {
+    Start-ThumbWorker $csharpCode
+    foreach ($it in $script:Items) {
+        if ($it.Kind -ne '视频') { continue }
+        if ($it.SizeBytes -gt $script:PreviewMaxBytes) { continue }
+        $script:TaskQueue.Enqueue($it.Key + '|' + $it.SourceFile + '|' + $it.EntryName)
+    }
+}
+
+# =====================================================================
+#  打开文件 / 打开位置
+# =====================================================================
+function Get-ItemByKey { param([string]$Key)
+    foreach ($it in $script:Items) { if ($it.Key -eq $Key) { return $it } }
+    return $null
+}
+
+function Get-ItemDiskFile {
+    param($Item)
+    $p = $Item.DiskPath
+    if ($p) { return $p }
+    if (-not $script:UseZip) { return $Item.TempPath }
+    $dest = Join-Path $script:TmpSession ('v' + $Item.Key + [System.IO.Path]::GetExtension($Item.EntryName))
+    if (Copy-ZipEntry -ZipPath $Item.SourceFile -EntryName $Item.EntryName -DestFile $dest) {
+        $Item.TempPath = $dest
+        return $dest
+    }
+    return $null
+}
+
+function Invoke-PlayItem {
+    param($Item)
+    if ($null -eq $Item) { return }
+    $script:ui.txtStatus.Text = "正在准备播放：$($Item.DisplayName)"
+    Invoke-PumpUI
+    $p = Get-ItemDiskFile $Item
+    if (-not $p) {
+        [System.Windows.Forms.MessageBox]::Show('无法读取该媒体，PPT 可能已加密或损坏。', $script:AppName, 'OK', 'Error') | Out-Null
+        return
+    }
+    try { Start-Process -FilePath $p }
+    catch { [System.Windows.Forms.MessageBox]::Show("无法打开：`n$($_.Exception.Message)", $script:AppName, 'OK', 'Error') | Out-Null }
+    $script:ui.txtStatus.Text = "已用默认播放器打开：$($Item.DisplayName)"
+}
+
+function Invoke-RevealItem {
+    param($Item)
+    if ($null -eq $Item) { return }
+    $p = Get-ItemDiskFile $Item
+    if (-not $p) { return }
+    try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $p + '"') } catch { }
+}
+
+# ---- 路由事件：捕捉模板里所有 Button 的 Click ----
+$script:win.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent,
+    [System.Windows.RoutedEventHandler]{
+        param($s, $e)
+        $src = $e.OriginalSource
+        if ($null -eq $src) { return }
+        if ($src -isnot [System.Windows.Controls.Button]) { return }
+        $tag = [string]$src.Tag
+        if ($tag -ne 'Play' -and $tag -ne 'Reveal') { return }
+        $item = $src.DataContext
+        if ($null -eq $item) { return }
+        $e.Handled = $true
+        if ($tag -eq 'Play') { Invoke-PlayItem $item } else { Invoke-RevealItem $item }
+    })
+
+$script:ui.lstGrid.add_MouseDoubleClick({
+    param($s, $e)
+    if ($e.OriginalSource -is [System.Windows.Controls.Button]) { return }
+    $item = $script:ui.lstGrid.SelectedItem
+    if ($item) { Invoke-PlayItem $item }
+})
+
+$script:ui.lvMedia.add_MouseDoubleClick({
+    param($s, $e)
+    if ($e.OriginalSource -is [System.Windows.Controls.Button]) { return }
+    $item = $script:ui.lvMedia.SelectedItem
+    if ($item) { Invoke-PlayItem $item }
+})
+
+# =====================================================================
+#  扫描主流程
+# =====================================================================
+function Invoke-Scan {
+    param([string[]]$Paths)
+
+    Write-RunLog '================ 开始一次扫描 ================'
+    Write-RunLog ("UseZip(是否使用 .NET ZipFile) = " + $script:UseZip + " ；CsOk(能否编译 C# 数据模型) = " + $script:CsOk)
+    Write-RunLog ("运行日志： " + (Join-Path $script:TmpRoot 'gui-last-run.log'))
+
+    # 记录最原始的输入：路径到底是在哪一步被截断的，看这里就清楚
+    $inCount = 0
+    try { $inCount = @($Paths).Count } catch { $inCount = 0 }
+    Write-RunLog ("输入 Paths 元素数 = " + $inCount)
+    foreach ($one in @($Paths)) {
+        $len = 0
+        try { $len = [string]$one.Length } catch { $len = -1 }
+        Write-RunLog ("  输入[长度 " + $len + "] = <" + [string]$one + ">")
+    }
+    Write-RunLog ('文本框内容 = <' + [string]$script:ui.txtSource.Text + '>')
+
+    # 必须用 @() 包住：PowerShell 会把函数的单元素返回值"解包"成标量字符串，
+    # 那样 $files[0] 取到的是第一个字符（只剩一个 C），而不是整条路径。
+    $files = @(Get-TargetFiles $Paths)
+    Write-RunLog ("找到 " + $files.Count + " 个 PowerPoint 文件")
+    if ($files.Count -eq 0) {
+        $script:ui.txtStatus.Text = '没有找到 PPTX/PPTM 文件。'
+        [System.Windows.Forms.MessageBox]::Show('没有找到 PowerPoint 文件（.pptx / .pptm / .ppsx）。', $script:AppName, 'OK', 'Warning') | Out-Null
+        return
+    }
+
+    $script:Items.Clear()
+    $script:ScanErrors.Clear()
+    Remove-SourceCopies
+    $script:ui.btnExtract.IsEnabled = $false
+    $script:ui.pbMain.Minimum = 0
+    $script:ui.pbMain.Maximum = [double]$files.Count
+    $script:ui.pbMain.Value = 0
+
+    $total = 0
+    $errs = 0
+    for ($i = 0; $i -lt $files.Count; $i++) {
+        $f = [string]$files[$i]
+        $script:ui.txtStatus.Text = "正在准备副本 ($($i+1)/$($files.Count))：$([System.IO.Path]::GetFileName($f))"
+        Invoke-PumpUI
+        $work = New-HiddenCopy -File $f -Index $i
+
+        $script:ui.txtStatus.Text = "正在扫描 ($($i+1)/$($files.Count))：$([System.IO.Path]::GetFileName($f))"
+        Invoke-PumpUI
+        $n = 0
+        $route = ''
+        try {
+            # 三级降级：.NET ZipFile -> 系统自带 tar.exe -> Shell.Application
+            if ($script:UseZip) {
+                $route = 'ZipFile'
+                $n = Add-MediaFromZip -File $work -DisplayName $f
+            }
+            if ($n -eq 0) {
+                $route = 'tar.exe'
+                $n = Add-MediaFromTar -File $work -DisplayName $f
+            }
+            if ($n -eq 0) {
+                $route = 'ShellCOM'
+                $n = Add-MediaFromCom -File $work -DisplayName $f
+            }
+        } catch {
+            $n = 0
+            [void]$script:ScanErrors.Add("$([System.IO.Path]::GetFileName($f))：`n$($_.Exception.Message)")
+        }
+        Write-RunLog ("文件 " + ($i + 1) + "/" + $files.Count + "  " + [System.IO.Path]::GetFileName($f) + "  路径=" + $route + "  结果=" + $n + " 条")
+        Write-RunLog ("      原文件 = " + $f + "  [存在=" + (Test-Path -LiteralPath $f) + "]")
+        Write-RunLog ("      副本   = " + $work + "  [存在=" + (Test-Path -LiteralPath $work) + "]")
+        if ($n -eq 0) { $errs++ }
+        $total += $n
+        $script:ui.pbMain.Value = ($i + 1)
+        Invoke-PumpUI
+    }
+
+    Update-Count
+    $script:ui.pbMain.Minimum = 0
+    $script:ui.pbMain.Maximum = 100
+    $script:ui.pbMain.Value = 0
+    $script:ui.btnExtract.IsEnabled = ($script:Items.Count -gt 0)
+
+    if ($total -eq 0) {
+        # 关键：结果为空时必须把「每个文件实际读到了什么」显示出来，
+        # 否则用户只能看到一句笼统结论，无法判断是读取失败还是过滤规则问题。
+        $detail = ''
+        if ($script:ScanErrors.Count -gt 0) {
+            $lastIdx = $script:ScanErrors.Count - 1
+            if ($lastIdx -gt 5) { $lastIdx = 5 }
+            $picked = @($script:ScanErrors)[0..$lastIdx]
+            $detail = "`n`n---- 每个文件的实际情况 ----`n" + ($picked -join "`n")
+            if ($script:ScanErrors.Count -gt 6) {
+                $detail += "`n…（共 $($script:ScanErrors.Count) 条，其余未展开）"
+            }
+        }
+        $script:ui.txtStatus.Text = "扫描结束：没有找到嵌入的音视频（$($files.Count) 个文件，$($script:ScanErrors.Count) 条诊断）。"
+        [System.Windows.Forms.MessageBox]::Show(
+            "没有找到嵌入的音视频（共扫描 $($files.Count) 个 PowerPoint 文件）。`n`n说明：只有「插入 > 视频 > 此设备」嵌入保存的视频才在 PPTX 内部；`n用「联机视频/链接到文件」方式插入的不会打包进去。$detail",
+            $script:AppName, 'OK', 'Information') | Out-Null
+        Remove-SourceCopies
+        return
+    }
+
+    # 默认保存到：原 PPTX 所在文件夹下的同名文件夹
+    if ([string]::IsNullOrWhiteSpace($script:ui.txtOut.Text)) {
+        $first = $files[0]
+        $root = [System.IO.Path]::GetDirectoryName($first)
+        $folderName = [System.IO.Path]::GetFileNameWithoutExtension($first)
+        if ([string]::IsNullOrWhiteSpace($folderName)) { $folderName = '提取的视频' }
+        $script:ui.txtOut.Text = (Join-Path $root $folderName)
+    }
+
+    if ($script:ui.chkAudio.IsChecked) {
+        foreach ($it in $script:Items) { $it.Selected = $true }
+    }
+    Update-Count
+
+    if ($script:ScanErrors.Count -gt 0) {
+        $lastIdx = $script:ScanErrors.Count - 1
+        if ($lastIdx -gt 4) { $lastIdx = 4 }
+        $detail = (@($script:ScanErrors)[0..$lastIdx] -join "`n`n")
+        [System.Windows.Forms.MessageBox]::Show(
+            "有 $($script:ScanErrors.Count) 个文件处理失败（其余文件不受影响）：`n`n$detail",
+            $script:AppName, 'OK', 'Warning') | Out-Null
+    }
+
+    Start-PreviewQueue
+    $script:ui.txtStatus.Text = "扫描完成：共 $total 个媒体（来自 $($files.Count) 个 PPT）。正在后台生成预览缩略图…"
+}
+
+# =====================================================================
+#  按钮事件
+# =====================================================================
+$script:ui.btnPickFiles.add_Click({
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Filter = 'PowerPoint 文件|*.pptx;*.pptm;*.ppsx;*.ppsm|所有文件|*.*'
+    $dlg.Multiselect = $true
+    $dlg.Title = '选择 PowerPoint 文件（可多选）'
+    if ($dlg.ShowDialog() -eq $true) {
+        $script:ui.txtSource.Text = ($dlg.FileNames -join '; ')
+        Invoke-Scan $dlg.FileNames
+    }
+})
+
+$script:ui.btnPickFolder.add_Click({
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = '选择包含 PPTX 的文件夹（会递归扫描子文件夹）'
+    if ($dlg.ShowDialog() -eq 'OK') {
+        $script:ui.txtSource.Text = $dlg.SelectedPath
+        Invoke-Scan @($dlg.SelectedPath)
+    }
+})
+
+$script:ui.btnScan.add_Click({
+    $txt = $script:ui.txtSource.Text
+    if ([string]::IsNullOrWhiteSpace($txt)) { return }
+    $paths = @($txt -split ';' | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })
+    Invoke-Scan $paths
+})
+
+$script:ui.btnViewGrid.add_Click({
+    $script:ui.lstGrid.Visibility = 'Visible'
+    $script:ui.lvMedia.Visibility = 'Collapsed'
+})
+
+$script:ui.btnViewList.add_Click({
+    $script:ui.lstGrid.Visibility = 'Collapsed'
+    $script:ui.lvMedia.Visibility = 'Visible'
+})
+
+$script:ui.btnSelAll.add_Click({ foreach ($it in $script:Items) { $it.Selected = $true }; Update-Count })
+$script:ui.btnSelNone.add_Click({ foreach ($it in $script:Items) { $it.Selected = $false }; Update-Count })
+$script:ui.btnSelVideo.add_Click({ foreach ($it in $script:Items) { $it.Selected = ($it.Kind -eq '视频') }; Update-Count })
+$script:ui.chkAudio.add_Checked({ foreach ($it in $script:Items) { if ($it.Kind -eq '音频') { $it.Selected = $true } }; Update-Count })
+$script:ui.chkAudio.add_Unchecked({ foreach ($it in $script:Items) { if ($it.Kind -eq '音频') { $it.Selected = $false } }; Update-Count })
+
+# ---- 已提取的视频列表（托盘版自动提取到缓存的媒体）----
+# 数据来源：托盘版把自动提取的媒体放在
+#   %LOCALAPPDATA%\PPTXVideoExtractor\cache\<课件哈希>\<媒体文件>
+# 课件关闭时托盘会清掉对应子目录，所以这里列出的就是"当前提取到的"。
+# 缓存目录名是路径哈希，反推不出原课件名，所以列表只给文件名/大小/时间。
+# ---- 缩略图：系统缩略图 + 磁盘缓存 ----
+# 用 IShellItemImageFactory（资源管理器用的就是这套）取缩略图，好处是：
+#   准确 - 和资源管理器里显示的一致，不是自己盲抽一帧（那种常见黑屏）；
+#   高效 - 系统自带缩略图缓存，同一个文件第二次几乎瞬间返回。
+# 生成结果再落一份 jpg 到 thumbs\ 目录，下次打开列表直接读图，
+# 连系统调用都省掉。缓存 key 取「路径+大小+修改时间」，文件一变就自动失效，
+# 不需要额外的失效逻辑。
+#
+# ⚠ $ThumbAlgoVer 必须参与哈希。历史上每次换缩略图算法都要靠它把旧缓存作废：
+#   · v1.4.6：不再拿播放器图标兜底，改用自绘占位图（v2-noicon）
+#   · v1.4.10：不再依赖 Shell 缩略图 provider，改用 MediaFoundation 自己解码
+#     视频帧（v3-mfframe）
+#   不把版本算进 key 的话，机器上那些"已经缓存成 PotPlayer Logo / 播放器图标"
+#   的旧 jpg 会因为路径/大小/时间都没变而一直被复用，屏幕上看着就像"根本没修"。
+$ThumbAlgoVer = 'v3-mfframe'
+function Get-ThumbCachePath {
+    param([string]$FilePath)
+    try {
+        $fi = Get-Item -LiteralPath $FilePath -ErrorAction Stop
+        $raw = $ThumbAlgoVer + '|' + $fi.FullName + '|' + $fi.Length + '|' + $fi.LastWriteTimeUtc.Ticks
+        $md5 = [System.Security.Cryptography.MD5]::Create()
+        try { $bytes = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($raw)) }
+        finally { $md5.Dispose() }
+        $key = [System.BitConverter]::ToString($bytes).Replace('-', '').Substring(0, 16)
+        $dir = Join-Path $env:LOCALAPPDATA 'PPTXVideoExtractor\thumbs'
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        return (Join-Path $dir ($key + '.jpg'))
+    } catch { return $null }
+}
+
+function Get-ThumbImage {
+    param([string]$JpgPath)
+    if (-not $JpgPath) { return $null }
+    if (-not (Test-Path -LiteralPath $JpgPath)) { return $null }
+    try {
+        $bi = New-Object System.Windows.Media.Imaging.BitmapImage
+        $bi.BeginInit()
+        # OnLoad + Freeze：立刻把整张图读进内存并冻结。否则文件句柄会一直
+        # 占着那个 jpg（删不掉、改不了），也不能跨线程使用。
+        $bi.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        $bi.CreateOptions = [System.Windows.Media.Imaging.BitmapCreateOptions]::IgnoreImageCache
+        $bi.UriSource = New-Object System.Uri($JpgPath)
+        $bi.EndInit()
+        $bi.Freeze()
+        return $bi
+    } catch { return $null }
+}
+
+# 缩略图缓存的清理。
+# thumbs\ 目录是按「文件路径+大小+修改时间」哈希命名的一堆 jpg，没有任何
+# 回收机制的话会一直长大（每个媒体一张）。这里在每次打开列表时顺手清一次：
+#   · 删掉 30 天没被用过的
+#   · 剩下的如果超过 400 张，从最旧的开始删到 400
+# 删掉的图不影响任何数据，下次看的时候会重新生成，只是慢半秒。
+function Clear-OldThumbs {
+    try {
+        $dir = Join-Path $env:LOCALAPPDATA 'PPTXVideoExtractor\thumbs'
+        if (-not (Test-Path -LiteralPath $dir)) { return }
+
+        $cut = (Get-Date).AddDays(-30)
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Filter '*.jpg' -ErrorAction SilentlyContinue)) {
+            if ($f.LastWriteTime -lt $cut) {
+                Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        $rest = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.jpg' -ErrorAction SilentlyContinue)
+        $max = 400
+        if ($rest.Count -gt $max) {
+            $drop = $rest.Count - $max
+            $oldest = @($rest | Sort-Object LastWriteTime | Select-Object -First $drop)
+            foreach ($f in $oldest) {
+                Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+            }
+            try { Write-RunLog ('缩略图缓存清理：删除最旧的 ' + $drop + ' 张') } catch { }
+        }
+    } catch { }
+}
+
+function Get-ExtractedRows {
+    param([string]$CacheRoot)
+
+    # 用 AppInfo.ps1 里的同一份清单（托盘版提取什么，这里就显示什么）。
+    # 以前这里另写了一份，少了 7 个后缀，导致那些格式提取到了却看不见。
+    # 兜底同样只为 AppInfo.ps1 没加载成功时用。
+    $mediaExt = @($script:VideoExt) + @($script:AudioExt)
+    if ($mediaExt.Count -eq 0) {
+        $mediaExt = @('.mp4', '.m4v', '.mov', '.wmv', '.avi', '.mpg', '.mpeg', '.mkv',
+                      '.webm', '.flv', '.asf', '.rmvb', '.rm', '.3gp', '.ogv', '.ts',
+                      '.m2ts', '.swf', '.mp3', '.wav', '.wma', '.m4a', '.aac', '.flac',
+                      '.ogg', '.oga', '.opus', '.aiff')
+    }
+
+    $rows = New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
+    # 路径可能因为上层变量解析失败而变成空串。这里挡一道，
+    # 否则 Test-Path -LiteralPath '' 会抛
+    # 「无法将参数绑定到参数"LiteralPath"，因为该参数为空字符串」。
+    #
+    # 注意每个 return 都写成 "return ,$rows"（前面一个逗号）：
+    # PowerShell 函数返回集合时会把集合**解包**再输出，元素个数不同结果还不一样：
+    #   0 个 -> $null（集合直接没了）
+    #   1 个 -> 变成那一个对象本身（PSCustomObject）
+    #   N 个 -> 变成 Object[]（已经不是 ObservableCollection 了）
+    # 只有 1 个元素时最致命：$lv.ItemsSource = 单个对象 会抛
+    #   「无法将 PSCustomObject 转换为 IEnumerable」。
+    # 逗号前缀会包一层单元素数组，抵掉这次解包，保证拿到的永远是集合本身。
+    if ([string]::IsNullOrWhiteSpace($CacheRoot)) { return ,$rows }
+    if (-not (Test-Path -LiteralPath $CacheRoot)) { return ,$rows }
+
+    $all = @()
+    try {
+        $all = @(Get-ChildItem -LiteralPath $CacheRoot -Recurse -File -ErrorAction SilentlyContinue |
+                 Where-Object { $mediaExt -contains $_.Extension.ToLower() })
+    } catch { return ,$rows }
+
+    foreach ($f in ($all | Sort-Object LastWriteTime -Descending)) {
+        $o = New-Object PSObject
+        $o | Add-Member -MemberType NoteProperty -Name Name     -Value $f.Name
+        $o | Add-Member -MemberType NoteProperty -Name SizeText -Value (Format-Size $f.Length)
+        $o | Add-Member -MemberType NoteProperty -Name When     -Value $f.LastWriteTime.ToString('MM-dd HH:mm')
+        $o | Add-Member -MemberType NoteProperty -Name FullPath -Value $f.FullName
+        # 缩略图先留空占位，由 Show-ExtractedVideos 里的定时器逐个补上 ——
+        # 一次性全生成会把界面卡住。ThumbPath 是这个文件对应的缓存 jpg 位置。
+        $o | Add-Member -MemberType NoteProperty -Name ThumbImage -Value $null
+        $o | Add-Member -MemberType NoteProperty -Name ThumbPath  -Value (Get-ThumbCachePath $f.FullName)
+        $rows.Add($o)
+    }
+    return ,$rows
+}
+
+function Show-ExtractedVideos {
+    param(
+        # 托盘双击图标时用：只显示这个列表窗口，主界面根本没出现，
+        # 所以不能把它设成 Owner（Owner 窗口未显示会出问题）。
+        [switch]$Standalone
+    )
+
+    # 缓存位置用【局部变量】保存，绝不能写成 $script: ——
+    # 下面的事件处理器都套了 .GetNewClosure()，而 GetNewClosure 会把
+    # scriptblock 重新绑定到一个新的模块作用域；在那个作用域里
+    # $script: 解析不到外层脚本的变量，直接变成空字符串。
+    # 症状就是打开列表时弹：
+    #   无法将参数绑定到参数"LiteralPath"，因为该参数为空字符串。
+    # 换成局部变量由 GetNewClosure 捕获值，就没这个问题。
+    $cacheRoot = Join-Path $env:LOCALAPPDATA 'PPTXVideoExtractor\cache'
+
+    $exXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="已提取的视频" Height="560" Width="880"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="True"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        Background="#F0F2F6" Foreground="#1F2430">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="14,4" />
+      <Setter Property="Margin" Value="6,0,0,0" />
+      <Setter Property="Background" Value="#FFFFFF" />
+      <Setter Property="Foreground" Value="#1F2430" />
+      <Setter Property="BorderBrush" Value="#D6DCE6" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+  </Window.Resources>
+
+  <Grid Margin="14">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E2E7EF" BorderThickness="1"
+            CornerRadius="4" Padding="14,12" Margin="0,0,0,10">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0">
+          <TextBlock Text="已提取的视频列表" FontSize="15" FontWeight="SemiBold" Foreground="#2563EB" />
+          <TextBlock x:Name="txtSummary" Text="" FontSize="12" Foreground="#84909F" Margin="0,4,0,0" />
+          <TextBlock x:Name="txtWhere" Text="" FontSize="11" Foreground="#9AA4B2" Margin="0,2,0,0" />
+        </StackPanel>
+        <Button x:Name="btnOpenCache" Grid.Column="1" Content="打开缓存文件夹" VerticalAlignment="Center" />
+        <Button x:Name="btnReload" Grid.Column="2" Content="刷新" VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+
+    <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#E2E7EF" BorderThickness="1" CornerRadius="4">
+      <Grid>
+        <!-- 空态/错误提示：文案由代码按状态设置，这里不写死。
+             TextWrapping 打开是因为提示可能是多行（错误原因较长）。 -->
+        <TextBlock x:Name="txtEmpty" Visibility="Collapsed"
+                   TextAlignment="Center" FontSize="13" Foreground="#9AA4B2"
+                   TextWrapping="Wrap" MaxWidth="470" LineHeight="20"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+        <ListView x:Name="lvExtracted" BorderThickness="0" Background="Transparent"
+                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListView.View>
+            <GridView>
+              <GridViewColumn Header="预览" Width="126">
+                <GridViewColumn.CellTemplate>
+                  <DataTemplate>
+                    <Border Width="114" Height="64" Background="#FFEDF0F4"
+                            BorderBrush="#E2E7EF" BorderThickness="1" ClipToBounds="True">
+                      <Image Source="{Binding ThumbImage}" Stretch="UniformToFill" />
+                    </Border>
+                  </DataTemplate>
+                </GridViewColumn.CellTemplate>
+              </GridViewColumn>
+              <GridViewColumn Header="文件名" Width="352" DisplayMemberBinding="{Binding Name}" />
+              <GridViewColumn Header="大小" Width="104" DisplayMemberBinding="{Binding SizeText}" />
+              <GridViewColumn Header="提取时间" Width="140" DisplayMemberBinding="{Binding When}" />
+            </GridView>
+          </ListView.View>
+        </ListView>
+      </Grid>
+    </Border>
+
+    <Grid Grid.Row="2" Margin="0,10,0,0">
+      <TextBlock Text="双击一行用默认播放器打开 · 缓存目录在课件关闭后会自动清理"
+                 Foreground="#84909F" VerticalAlignment="Center" FontSize="12" />
+      <Button x:Name="btnClose" Content="关闭" HorizontalAlignment="Right" Width="90" />
+    </Grid>
+  </Grid>
+</Window>
+'@
+
+    $rdr = New-Object System.Xml.XmlNodeReader ([xml]$exXaml)
+    $w = [Windows.Markup.XamlReader]::Load($rdr)
+    # 记到脚本级，方便信号轮询里把这个窗口激活（只开列表模式下尤其需要）
+    $script:CacheWin = $w
+
+    $lv      = $w.FindName('lvExtracted')
+    $sum     = $w.FindName('txtSummary')
+    $where   = $w.FindName('txtWhere')
+    $empty   = $w.FindName('txtEmpty')
+    $btnCache = $w.FindName('btnOpenCache')
+    $btnReload = $w.FindName('btnReload')
+
+    # 提示信息集中在这里决定，保证「首次打开」和「点刷新」看到的是同一套文案。
+    # 四种状态：
+    #   A 有内容      -> 只显示摘要，空态文字隐藏
+    #   B 缓存不存在  -> 空态：还没提取过
+    #   C 缓存是空的  -> 空态：提取过但已被清理
+    #   D 读取异常    -> 空态：红字报错 + 具体原因，窗口仍可用（可点刷新重试）
+    $refresh = {
+        $rows = New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
+        $err = ''
+        try { $rows = Get-ExtractedRows $cacheRoot }
+        catch { $err = [string]$_.Exception.Message }
+
+        $lv.ItemsSource = $rows
+        $sum.Text = ('共 ' + $rows.Count + ' 个媒体')
+        $where.Text = ('缓存位置：' + $cacheRoot)
+
+        if ($err) {
+            $empty.Foreground = [System.Windows.Media.Brushes]::Firebrick
+            $empty.Text = ('读取缓存失败：' + "`n" + $err + "`n`n" + '点右上角「刷新」可以重试。')
+            $empty.Visibility = 'Visible'
+        } elseif ($rows.Count -eq 0) {
+            $empty.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(0x9A, 0xA4, 0xB2))
+            if (Test-Path -LiteralPath $cacheRoot) {
+                $empty.Text = ('缓存是空的。' + "`n`n" +
+                               '课件关闭后缓存会自动清理，所以这里只显示当前还在的视频。')
+            } else {
+                $empty.Text = ('还没有提取过任何视频。' + "`n`n" +
+                               '用 PowerPoint / WPS 打开一个含视频的 PPTX，托盘版会自动提取到这里。')
+            }
+            $empty.Visibility = 'Visible'
+        } else {
+            $empty.Visibility = 'Collapsed'
+        }
+    }.GetNewClosure()
+
+    # 事件处理器运行在全局作用域，看不到本函数的局部变量 ——
+    # 必须 .GetNewClosure() 把 $lv / $refresh / $w 等一起捕获进去，
+    # 否则点下去就是 "找不到变量"。
+    $lv.add_MouseDoubleClick({
+        $item = $lv.SelectedItem
+        if ($item) {
+            try { Start-Process -FilePath $item.FullPath }
+            catch { [System.Windows.MessageBox]::Show('无法打开：' + "`n" + $_.Exception.Message, '已提取的视频', 'OK', 'Error') | Out-Null }
+        }
+    }.GetNewClosure())
+
+    $btnCache.add_Click({
+        try {
+            if (Test-Path -LiteralPath $cacheRoot) {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $cacheRoot + '"')
+            } else {
+                [System.Windows.MessageBox]::Show(
+                    ('缓存文件夹还不存在：' + "`n" + $cacheRoot + "`n`n" +
+                     '说明还没有提取过任何视频。'), '已提取的视频', 'OK', 'Information') | Out-Null
+            }
+        } catch { }
+    }.GetNewClosure())
+
+    $btnReload.add_Click({ & $refresh }.GetNewClosure())
+    $w.FindName('btnClose').add_Click({ $w.Close() }.GetNewClosure())
+
+    # 主界面在显示中才设 Owner（居中于它）；Standalone 模式下主界面
+    # 根本没出来，设一个未显示的窗口做 Owner 会出问题。
+    #
+    # 注意 XAML 里写的是 WindowStartupLocation="CenterOwner"，而没有 Owner 时
+    # WPF 会退回默认位置（可能跑到屏幕角落），所以独立打开时显式改成居中。
+    if (-not $Standalone) {
+        try { $w.Owner = $script:win } catch { }
+    } else {
+        try { $w.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterScreen } catch { }
+    }
+
+    # 缩略图缓存会一直长大，每次打开列表顺手清一次旧图（不影响本次显示）
+    Clear-OldThumbs
+    & $refresh
+
+    # ---- 缩略图：先把列表显示出来，再逐个补图 ----
+    # 一次性生成所有缩略图会把界面卡住（每个都要向系统要图）。
+    # 这里用 DispatcherTimer 每次只处理一个：用户能看着预览一个个出现，
+    # 界面全程可操作。已经缓存过的文件直接读 jpg，几乎瞬间就位。
+    #
+    # ⚠ 进度必须存在【容器对象】里（下面这个 hashtable），不能写成 $idx++：
+    #   实测过，GetNewClosure() 出来的闭包每次被调用都会新开一层作用域，
+    #   闭包里的 $idx++ 根本不会累加（每次调用读到的还是 0）。
+    #   后果是列表里永远只有第 0 行能拿到缩略图、其余永远空白，而且定时器
+    #   会一直空转到窗口关闭 —— 这是本项目踩过的一个真坑。
+    #   闭包捕获的是 hashtable 的【引用】，改它的内容是能保存住的。
+    $thumbState = @{
+        Rows  = @($lv.ItemsSource)   # 待处理的行
+        Idx   = 0                    # 下一个要处理的下标
+        Done  = 0                    # 成功生成的张数
+        Fail  = 0                    # 失败的张数
+        End   = $false               # 是否已经收尾
+    }
+    $thumbTimer = $null
+    if ($thumbState.Rows.Count -gt 0 -and $script:CsOk) {
+        try {
+            $thumbTimer = New-Object System.Windows.Threading.DispatcherTimer
+            # 30ms 一张：既不会卡界面，也让预览很快就位。
+            $thumbTimer.Interval = [TimeSpan]::FromMilliseconds(30)
+            $thumbTimer.add_Tick({
+                try {
+                    if ($thumbState.End) { return }
+                    if ($thumbState.Idx -ge $thumbState.Rows.Count) {
+                        $thumbState.End = $true
+                        $thumbTimer.Stop()
+                        Write-RunLog ('缩略图完成：成功 ' + $thumbState.Done + ' 张，失败 ' + $thumbState.Fail + ' 张，共 ' + $thumbState.Rows.Count + ' 行')
+                        return
+                    }
+                    $row = $thumbState.Rows[$thumbState.Idx]
+                    $thumbState.Idx++
+                    if ($null -eq $row) { return }
+                    if ($row.ThumbImage) { return }      # 已经有图了
+
+                    $jpg = $row.ThumbPath
+                    $img = $null
+                    if ($jpg -and (Test-Path -LiteralPath $jpg)) {
+                        $img = Get-ThumbImage $jpg        # 命中缓存，直接读
+                    } elseif ($jpg) {
+                        # 现生成：走系统缩略图。系统没有该格式的缩略图处理器时
+                        # Thumbs.Save 会改用自绘占位图（电影胶片 + 扩展名），
+                        # 所以总有图；关键是它【不再】用文件类型图标兜底 ——
+                        # 那个图标在装了 PotPlayer 的机器上就是播放器 Logo，
+                        # 用户反馈的"缩略图被播放器污染"就是这么来的。
+                        $st = [PptxTools.Thumbs]::Save($row.FullPath, $jpg, 114, 64)
+                        if ($st -ne [PptxTools.Thumbs]::R_FAIL) {
+                            $img = Get-ThumbImage $jpg
+                        }
+                    }
+                    if ($img) {
+                        $row.ThumbImage = $img
+                        $thumbState.Done++
+                        # 记下这条走的是哪条路。用户反馈"还是播放器图标"时，
+                        # 日志能直接回答本次到底是拿到真缩略图、还是播放器只肯
+                        # 给图标、还是系统什么都没给 —— 不用再猜。
+                        if ($st) {
+                            try { Write-RunLog ('缩略图 ' + $st + '：' + $row.FullPath) } catch { }
+                        }
+                        # PSObject 的属性变化不会自动通知界面，手动刷新一次。
+                        # 每次只刷新一个新出现的图，开销很小。
+                        $lv.Items.Refresh()
+                    } else {
+                        $thumbState.Fail++
+                        try { Write-RunLog ('缩略图失败：' + $row.FullPath) } catch { }
+                    }
+                } catch {
+                    try { $thumbState.Fail++; $thumbState.Idx++ } catch { }
+                }
+            }.GetNewClosure())
+            $thumbTimer.Start()
+        } catch { }
+    }
+
+    try { [void]$w.ShowDialog() } finally {
+        try { if ($thumbTimer) { $thumbTimer.Stop() } } catch { }
+        try { if ($script:CacheWin -eq $w) { $script:CacheWin = $null } } catch { }
+    }
+}
+
+# ---- 已提取的视频列表：入口在工具条右侧（「关于」左边）----
+$script:ui.btnExtracted.add_Click({
+    try { Show-ExtractedVideos }
+    catch {
+        [System.Windows.MessageBox]::Show('打不开已提取列表：' + "`n" + $_.Exception.Message,
+                                          '已提取的视频', 'OK', 'Error') | Out-Null
+    }
+})
+
+# ---- 关于 ----
+$script:ui.btnAbout.add_Click({
+    $txt = @(
+        'PPTX 视频提取器',
+        ('版本 ' + $script:AppVersion),
+        ('作者 ' + $script:AppAuthor),
+        '',
+        '从 .pptx 里提取内嵌的视频 / 音频',
+        '（文件本质是 ZIP，媒体存放在 ppt\media\）',
+        '',
+        '完全离线运行，不联网、不收集任何信息。',
+        '',
+        '程序目录：' + $script:ScriptDir
+    ) -join "`r`n"
+    try {
+        [System.Windows.MessageBox]::Show($script:win, $txt, '关于', 'OK', 'Information') | Out-Null
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show($txt, '关于', 'OK', 'Information') | Out-Null
+    }
+})
+
+$script:ui.btnOutBrowse.add_Click({
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = '选择视频保存位置'
+    if ($script:ui.txtOut.Text -and (Test-Path -LiteralPath $script:ui.txtOut.Text)) { $dlg.SelectedPath = $script:ui.txtOut.Text }
+    if ($dlg.ShowDialog() -eq 'OK') { $script:ui.txtOut.Text = $dlg.SelectedPath }
+})
+
+# =====================================================================
+#  提取
+# =====================================================================
+$script:ui.btnExtract.add_Click({
+    $targets = @($script:Items | Where-Object { $_.Selected })
+    if ($targets.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show('请先在列表/卡片里勾选要提取的项。', $script:AppName, 'OK', 'Information') | Out-Null
+        return
+    }
+    $outDir = $script:ui.txtOut.Text.Trim().Trim('"')
+    if ([string]::IsNullOrWhiteSpace($outDir)) {
+        [System.Windows.Forms.MessageBox]::Show('请先选择保存文件夹。', $script:AppName, 'OK', 'Information') | Out-Null
+        return
+    }
+    if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
+
+    $naming = $script:ui.cmbNaming.SelectedIndex
+    if ($naming -lt 0) { $naming = 0 }
+
+    $script:ui.btnExtract.IsEnabled = $false
+    $script:ui.pbMain.Minimum = 0
+    $script:ui.pbMain.Maximum = [double]$targets.Count
+    $script:ui.pbMain.Value = 0
+
+    $ok = 0
+    $fail = 0
+    $bytes = 0
+    $step = 0
+    foreach ($it in $targets) {
+        $step++
+        $script:ui.txtStatus.Text = "正在提取 ($step/$($targets.Count))：$($it.DisplayName)"
+        Invoke-PumpUI
+        try {
+            $base = ConvertTo-SafeFileName ([System.IO.Path]::GetFileNameWithoutExtension($it.DisplayName))
+            $ext  = [System.IO.Path]::GetExtension($it.DisplayName)
+            if ([string]::IsNullOrEmpty($ext)) { $ext = '.mp4' }
+            $ppt  = ConvertTo-SafeFileName $it.SourceName
+            $page = ''
+            if ($it.SlideText -match '(\d+)') { $page = 'p' + $matches[1] }
+
+            switch ($naming) {
+                0 { $name = $base + $ext }
+                1 { $name = $ppt + '_' + $base + $ext }
+                default {
+                    if ($page) { $name = $ppt + '_' + $page + '_' + $base + $ext }
+                    else       { $name = $ppt + '_' + $base + $ext }
+                }
+            }
+
+            $dup = 0
+            foreach ($o in $targets) {
+                if ($o.Key -eq $it.Key) { break }
+                if ($o.DisplayName -eq $it.DisplayName) { $dup++ }
+            }
+            if ($dup -gt 0) { $name = $base + '_' + $dup + $ext }
+
+            $dest = Get-UniquePath (Join-Path $outDir $name)
+            # 若媒体已经解压到磁盘（tar / Shell 方式），直接复制文件更快也更稳
+            $copied = $false
+            if ($it.TempPath -and (Test-Path -LiteralPath $it.TempPath)) {
+                try { Copy-Item -LiteralPath $it.TempPath -Destination $dest -Force -ErrorAction Stop; $copied = $true } catch { $copied = $false }
+            }
+            if (-not $copied) {
+                $copied = Copy-ZipEntry -ZipPath $it.SourceFile -EntryName $it.EntryName -DestFile $dest
+            }
+            if ($copied -and (Test-Path -LiteralPath $dest)) {
+                $it.OutputPath = $dest
+                $bytes += (Get-Item -LiteralPath $dest).Length
+                $ok++
+            } else { $fail++ }
+        } catch { $fail++ }
+
+        $script:ui.pbMain.Value = $step
+        Invoke-PumpUI
+    }
+
+    Update-Count
+    $script:ui.btnExtract.IsEnabled = $true
+    $script:ui.pbMain.Minimum = 0
+    $script:ui.pbMain.Maximum = 100
+    $script:ui.pbMain.Value = 100
+
+    $msg = "完成：成功 $ok 个，失败 $fail 个，共 $(Format-Size $bytes)`n保存位置：$outDir"
+    $script:ui.txtStatus.Text = $msg
+
+    # 提取完毕 -> 删除隐藏的临时副本，释放磁盘空间
+    Remove-SourceCopies
+    $script:ui.txtStatus.Text = $msg + "     （临时副本已删除）"
+    [System.Windows.Forms.MessageBox]::Show($msg, $script:AppName, 'OK', 'Information') | Out-Null
+
+    if ($script:ui.chkOpenFolder.IsChecked) {
+        try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $outDir + '"') } catch { }
+    }
+})
+
+# =====================================================================
+#  拖放
+# =====================================================================
+$dropChecker = {
+    param($sender, $e)
+    if ($e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
+        $paths = @($e.Data.GetData([System.Windows.DataFormats]::FileDrop))
+        $hit = $false
+        foreach ($p in $paths) {
+            if (-not $p) { continue }
+            $ext = [System.IO.Path]::GetExtension($p).ToLower()
+            if ((Test-Path -LiteralPath $p -PathType Container) -or ($script:OfficeExt -contains $ext)) { $hit = $true }
+        }
+        if ($hit) { $e.Effects = [System.Windows.DragDropEffects]::Copy; $e.Handled = $true }
+    }
+}
+$script:win.add_DragEnter($dropChecker)
+$script:win.add_DragOver($dropChecker)
+$script:win.add_Drop({
+    param($sender, $e)
+    if (-not $e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) { return }
+    $paths = @($e.Data.GetData([System.Windows.DataFormats]::FileDrop))
+    if ($paths.Count -eq 0) { return }
+    $e.Handled = $true
+    $script:ui.txtSource.Text = ($paths -join '; ')
+    Invoke-Scan $paths
+})
+
+# =====================================================================
+#  后台结果轮询
+# =====================================================================
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(250)
+$timer.add_Tick({
+    $n = 0
+    while ($n -lt 8) {
+        $msg = $null
+        if (-not $script:ResultQueue.TryDequeue([ref]$msg)) { break }
+        $n++
+        if ([string]::IsNullOrEmpty($msg)) { continue }
+        $parts = $msg -split '\|'
+        $key = $parts[0]
+        $jpg = ''
+        $tmp = ''
+        if ($parts.Count -gt 1) { $jpg = $parts[1] }
+        if ($parts.Count -gt 2) { $tmp = $parts[2] }
+        $it = Get-ItemByKey $key
+        if ($null -eq $it) { continue }
+        if ($tmp -and (Test-Path -LiteralPath $tmp)) { $it.TempPath = $tmp }
+        if ($jpg -and (Test-Path -LiteralPath $jpg)) {
+            try {
+                $bi = New-Object System.Windows.Media.Imaging.BitmapImage
+                $bi.BeginInit()
+                $bi.UriSource = New-Object System.Uri($jpg)
+                $bi.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+                $bi.DecodePixelWidth = 360
+                $bi.EndInit()
+                if ($bi.CanFreeze) { $bi.Freeze() }
+                $it.ThumbImage = $bi
+                # PSObject 回退模式没有属性变更通知，手动刷新一次视图
+                try { $script:ui.lstGrid.Items.Refresh(); $script:ui.lvMedia.Items.Refresh() } catch { }
+            } catch { }
+        }
+    }
+})
+$timer.Start()
+
+$script:win.add_Closed({
+    try { $timer.Stop() } catch { }
+    try { $script:TaskQueue.Enqueue('__EXIT__') } catch { }
+    Start-Sleep -Milliseconds 300
+    try { if ($script:WorkerPs) { $script:WorkerPs.Stop(); $script:WorkerPs.Dispose() } } catch { }
+    try { if ($script:WorkerRs) { $script:WorkerRs.Dispose() } } catch { }
+    try { Remove-Item -LiteralPath $script:TmpSession -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+})
+
+# =====================================================================
+#  启动
+# =====================================================================
+if (-not $script:CsOk) {
+    $script:ui.txtStatus.Text = "缩略图组件未能加载：$script:CsErr（提取功能不受影响）"
+}
+
+Update-Count
+
+# 记录命令行传入的参数（如果是把 pptx 拖到 Run.bat 上触发的）
+Write-RunLog '================ 程序启动 ================'
+if ($Files -and $Files.Count -gt 0) {
+    Write-RunLog ("命令行参数个数 = " + @($Files).Count)
+    foreach ($fa in @($Files)) { Write-RunLog ("  命令行参数 = <" + [string]$fa + ">") }
+} else {
+    Write-RunLog '命令行参数 = 无'
+}
+
+if ($Files -and $Files.Count -gt 0) {
+    # 命令行传进来的路径必须先验证：无效的直接丢掉，避免拿一个坏路径去扫描
+    $validArgs = New-Object System.Collections.ArrayList
+    foreach ($fa in @($Files)) {
+        if (-not $fa) { continue }
+        if (Test-Path -LiteralPath $fa) { [void]$validArgs.Add($fa) }
+        else { Write-RunLog ("  丢弃无效命令行参数：<" + [string]$fa + ">") }
+    }
+    if ($validArgs.Count -gt 0) {
+        $script:ui.txtSource.Text = (@($validArgs) -join '; ')
+        Invoke-Scan @($validArgs)
+    } else {
+        $script:ui.txtStatus.Text = '拖进来的路径无效，请在窗口里重新选择文件。'
+    }
+}
+
+try { [System.Windows.Forms.Application]::EnableVisualStyles() } catch { }
+
+# =====================================================================
+#  托盘唤起「已提取列表」的信号机制
+#  托盘发现已经有本程序的进程在跑时，没法直接命令另一个进程弹窗，
+#  只能写这个信号文件，由这里的 DispatcherTimer 轮询到就把列表弹出来。
+#  两种模式（只开列表 / 正常主界面）都要挂这个轮询，所以放在前面。
+# =====================================================================
+$script:ListOnlyMode = [bool]$OnlyList
+$script:ExtractFlag = Join-Path $env:LOCALAPPDATA 'PPTXVideoExtractor\show-extracted.flag'
+$script:ExtractShowing = $false   # 防重入：正在看列表时不再叠一层
+
+function Show-ExtractedSafe {
+    # 列表窗口已经开着：只激活它，绝不再新建一个。
+    # 否则「双击托盘图标」连点几下就会叠出一摞一模一样的窗口。
+    try {
+        if ($script:CacheWin -and $script:CacheWin.IsVisible) {
+            [void]$script:CacheWin.Activate()
+            return
+        }
+    } catch { }
+
+    if ($script:ExtractShowing) { return }
+    $script:ExtractShowing = $true
+    try {
+        # 只开列表模式下主窗口没显示，不能把它当 Owner
+        if ($script:ListOnlyMode) { Show-ExtractedVideos -Standalone }
+        else { Show-ExtractedVideos }
+    } catch { } finally { $script:ExtractShowing = $false }
+}
+
+# 启动时先清掉可能残留的信号文件：上一次没被消费掉的话，
+# 会让这次一打开就莫名弹出一个列表窗口。
+try {
+    if (Test-Path -LiteralPath $script:ExtractFlag) {
+        Remove-Item -LiteralPath $script:ExtractFlag -Force -ErrorAction SilentlyContinue
+    }
+} catch { }
+
+try {
+    $script:ExtractTimer = New-Object System.Windows.Threading.DispatcherTimer
+    # 500ms 一轮：托盘那边写了信号文件，这里最多半秒就响应。
+    # 用户明确说过不用考虑能耗，所以往快里配。
+    $script:ExtractTimer.Interval = [TimeSpan]::FromMilliseconds(500)
+    $script:ExtractTimer.add_Tick({
+        try {
+            if (Test-Path -LiteralPath $script:ExtractFlag) {
+                Remove-Item -LiteralPath $script:ExtractFlag -Force -ErrorAction SilentlyContinue
+                try {
+                    if ($script:ListOnlyMode) { [void]$script:CacheWin.Activate() }
+                    elseif ($script:win) { [void]$script:win.Activate() }
+                } catch { }
+                Show-ExtractedSafe
+            }
+        } catch { }
+    })
+    $script:ExtractTimer.Start()
+} catch { }
+
+# =====================================================================
+#  只开列表模式（托盘双击图标走这条）
+#  用户要的是"点托盘直接看列表、绕过主界面"，所以这里在主界面
+#  ShowDialog 之前就退出，只把「已提取的视频」窗口显示出来。
+# =====================================================================
+if ($OnlyList) {
+    try {
+        Show-ExtractedVideos -Standalone
+    } catch {
+        $em = ''
+        try { $em = [string]$_.Exception.Message } catch { }
+        try {
+            [System.Windows.Forms.MessageBox]::Show(
+                ('打不开已提取列表：' + "`n`n" + $em), $script:AppName, 'OK', 'Error') | Out-Null
+        } catch { }
+    }
+    exit 0
+}
+
+# 主窗口用 try/catch 包住：WPF 的异常不一定走上面的 trap（它们可能
+# 在 Dispatcher 的异步栈上抛出），所以这里再兜一层，确保出错有提示。
+try {
+    $null = $script:win.ShowDialog()
+} catch {
+    $em = ''
+    try { $em = [string]$_.Exception.Message } catch { }
+    try { Write-RunLog ('主窗口运行异常：' + $em) } catch { }
+    try {
+        [System.Windows.Forms.MessageBox]::Show(
+            ('界面运行出错：' + "`n`n" + $em + "`n`n" + '日志：%TEMP%\pptx-extractor-run.log'),
+            $script:AppName, 'OK', 'Error') | Out-Null
+    } catch { }
+    exit 1
+}

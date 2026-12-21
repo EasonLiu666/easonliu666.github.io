@@ -1,0 +1,12 @@
+@echo off
+REM ============================================================================
+REM  Guard_Light - no-compile launcher (PowerShell version)
+REM
+REM  Starts the script with the current user's rights - no elevation, no UAC.
+REM
+REM  IMPORTANT: ASCII-only on purpose (cmd.exe mis-decodes non-ASCII batch
+REM  files under code page 936 and turns them into garbage commands).
+REM ============================================================================
+cd /d "%~dp0"
+
+start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0Guard_Light.ps1"

@@ -1,0 +1,668 @@
+﻿# ============================================================================
+#  Guard_Light —— 免编译版（PowerShell）
+#  不需要安装任何东西：Windows 自带 PowerShell 5.1 即可运行。
+#  启动方式：双击同目录的 StartGuard.bat
+#
+#  与 exe 版功能一致：监控摄像头调用、托盘图标常驻、一键开关、快速暂停、
+#  开机自启；提示是屏幕右上角一个实心绿色小圆点（无文字/无气泡/无声音）。
+#  托盘常驻：双击回到主界面；右键 显示主界面 / 开启停止检测 / 退出，均无需密码。
+#  差异：免编译版没有全局快捷键（需要编译器才能实现），托盘图标用系统自带图标；
+#        如需快捷键与灰环图标请用 BuildExe.bat 编译出 Guard_Light.exe。
+# ============================================================================
+param()
+
+$script:TestDot = $false
+$script:StartInTray = $false
+foreach ($a in $args) {
+    if ($a -eq '-Test' -or $a -eq '/test') { $script:TestDot = $true }
+    if ($a -eq '-Tray' -or $a -eq '/tray') { $script:StartInTray = $true }
+}
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+$script:ScriptDir = Split-Path -Parent $PSCommandPath
+$script:RegRoot = 'HKCU:\Software\Guard_Light'
+$script:RunKey  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$script:RunName = 'Guard_Light'
+
+# ------------------------------------------------------------------ 配置读写
+function Get-Config {
+    $d = @{
+        EasiCameraAlert=1; Enabled=1
+        Popup=1; IntervalMs=1000
+        DotColor=4280468830; DotSize=14; DotCustomPos=0; DotPosX=0; DotPosY=0
+    }
+    try {
+        $k = Get-ItemProperty -Path $script:RegRoot -ErrorAction Stop
+        foreach ($name in @($d.Keys)) {
+            $prop = $k.PSObject.Properties[$name]
+            if ($null -ne $prop) { $d[$name] = $prop.Value }
+        }
+    } catch { }
+    return $d
+}
+
+function Save-Config($c) {
+    if (-not (Test-Path $script:RegRoot)) { New-Item -Path $script:RegRoot -Force | Out-Null }
+    foreach ($k in @($c.Keys)) {
+        Set-ItemProperty -Path $script:RegRoot -Name $k -Value $c[$k] -Force
+    }
+}
+
+# ------------------------------------------------------------------ 检测逻辑
+# 注册表值 -> long（兼容 REG_QWORD / REG_DWORD / REG_BINARY）
+function To-Int64 {
+    param($v)
+    if ($null -eq $v) { return [int64]0 }
+    if ($v -is [byte[]]) {
+        if ($v.Length -ge 8) { return [BitConverter]::ToInt64($v, 0) }
+        if ($v.Length -ge 4) { return [int64][BitConverter]::ToUInt32($v, 0) }
+        return [int64]0
+    }
+    try { return [Convert]::ToInt64($v) } catch { return [int64]0 }
+}
+
+# 某个程序此刻是否正在用摄像头（与 exe 版 CameraInUse 同逻辑）。
+# 关键：先判 Start<=0（从未使用）——否则 Start=0/Stop=0 的初始化记录会被误判"一直在使用"。
+function Test-CameraInUse {
+    param($keyPath)
+    $sv = (Get-ItemProperty -Path $keyPath -Name 'LastUsedTimeStart' -ErrorAction SilentlyContinue).LastUsedTimeStart
+    $tv = (Get-ItemProperty -Path $keyPath -Name 'LastUsedTimeStop' -ErrorAction SilentlyContinue).LastUsedTimeStop
+    if ($null -eq $tv) { return $false }
+    $start = To-Int64 $sv
+    $stop  = To-Int64 $tv
+    if ($start -le 0) { return $false }
+    if ($stop -eq 0 -or $stop -lt 0 -or $start -gt $stop) { return $true }
+    return $false
+}
+
+function Get-CameraApps {
+    $sub = 'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam'
+    $list = @()
+    foreach ($hive in @('HKCU:\', 'HKLM:\')) {
+        $path = $hive + $sub
+        if (-not (Test-Path $path)) { continue }
+        foreach ($child in @(Get-ChildItem -Path $path -ErrorAction SilentlyContinue)) {
+            $entries = @()
+            if ($child.PSChildName -eq 'NonPackaged' -or $child.PSChildName -eq 'Packaged') {
+                $entries = @(Get-ChildItem -Path $child.PSPath -ErrorAction SilentlyContinue)
+            } else {
+                $entries = @($child)
+            }
+            foreach ($n in $entries) {
+                if (Test-CameraInUse $n.PSPath) {
+                    $friendly = ($n.PSChildName -replace '#', '\' -split '[\\/]')[-1]
+                    $list += $friendly
+                }
+            }
+        }
+    }
+    return $list
+}
+# ------------------------------------------------------------------ 右上角绿点
+# 与 exe 版同一套外观：14px 实心绿、贴右上角、点击穿透、不抢焦点。
+# 用 Add-Type 内联一个小 C# 子类，才能重写 CreateParams / ShowWithoutActivation；
+# 编译失败就退化成普通置顶小窗体（位置和颜色照旧，只是会短暂抢焦点）。
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+public class GLDot : Form {
+    private bool _drag;
+    private bool _moved;
+    private Point _grab;
+    public event EventHandler Moved;
+    public GLDot(int dpi) {
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        TopMost = true;
+        ShowInTaskbar = false;
+        BackColor = Color.FromArgb(34, 197, 94);
+        int d = dpi > 0 ? dpi : 14;
+        Size = new Size(d, d);
+        using (GraphicsPath p = new GraphicsPath()) { p.AddEllipse(0, 0, d, d); Region = new Region(p); }
+        Cursor = Cursors.SizeAll;
+        PlaceCorner();
+    }
+    public void PlaceCorner() {
+        Rectangle a = Screen.PrimaryScreen.WorkingArea;
+        Location = new Point(a.Right - Width - 8, a.Top + 8);
+    }
+    public void PlaceSaved(bool custom, int x, int y) {
+        if (!custom) { PlaceCorner(); return; }
+        Rectangle vs = SystemInformation.VirtualScreen;
+        int px = Math.Max(vs.Left, Math.Min(x, vs.Right - Width));
+        int py = Math.Max(vs.Top, Math.Min(y, vs.Bottom - Height));
+        Location = new Point(px, py);
+    }
+    protected override void OnMouseDown(MouseEventArgs e) {
+        if (e.Button == MouseButtons.Left) { _drag = true; _moved = false; _grab = e.Location; Capture = true; }
+        base.OnMouseDown(e);
+    }
+    protected override void OnMouseMove(MouseEventArgs e) {
+        if (_drag) { Point p = PointToScreen(e.Location); Location = new Point(p.X - _grab.X, p.Y - _grab.Y); _moved = true; }
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseUp(MouseEventArgs e) {
+        if (_drag) { _drag = false; Capture = false; if (_moved && Moved != null) Moved(this, EventArgs.Empty); }
+        base.OnMouseUp(e);
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams {
+        get { CreateParams cp = base.CreateParams; cp.ExStyle |= 0x80 | 0x08000000; return cp; }
+    }
+}
+"@ -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing', 'System.dll' -ErrorAction Stop
+    $script:dotType = 'GLDot'
+} catch {
+    $script:dotType = 'plain'
+}
+
+$script:dot = $null
+$script:dotTimer = $null
+
+function Get-DotColor {
+    $v = 0
+    try { $v = [int]$script:cfg.DotColor } catch { $v = 0 }
+    if ($v -eq 0) { return [System.Drawing.Color]::FromArgb(34, 197, 94) }
+    return [System.Drawing.Color]::FromArgb($v)
+}
+
+function Apply-DotStyle {
+    if ($script:dot -eq $null -or $script:dot.IsDisposed) { return }
+    try {
+        $d = [int]$script:cfg.DotSize
+        if ($d -lt 6) { $d = 6 }
+        if ($d -gt 40) { $d = 40 }
+        $script:dot.BackColor = (Get-DotColor)
+        $script:dot.Size = New-Object System.Drawing.Size($d, $d)
+        $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $gp.AddEllipse(0, 0, $d, $d)
+        $script:dot.Region = New-Object System.Drawing.Region($gp)
+        $gp.Dispose()
+        if ($script:dotType -eq 'GLDot') {
+            Apply-DotPosition
+        } else {
+            $a = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            $script:dot.Location = New-Object System.Drawing.Point(($a.Right - $d - 8), ($a.Top + 8))
+        }
+    } catch { }
+}
+
+function Apply-DotPosition {
+    if ($script:dot -eq $null -or $script:dot.IsDisposed) { return }
+    try {
+        if ($script:dotType -eq 'GLDot') {
+            $script:dot.PlaceSaved(([int]$script:cfg.DotCustomPos -eq 1), [int]$script:cfg.DotPosX, [int]$script:cfg.DotPosY)
+        }
+    } catch { }
+}
+
+function Preview-Dot {
+    Show-Dot -Force
+    Hide-DotAfter 4000
+}
+
+function Show-Dot {
+    param([switch]$Force)
+    if (-not $Force -and [int]$script:cfg.Popup -ne 1) { return }
+    try {
+        if ($script:dot -eq $null -or $script:dot.IsDisposed) {
+            if ($script:dotType -eq 'GLDot') {
+                $sz = [int]$script:cfg.DotSize
+                if ($sz -lt 6) { $sz = 6 }
+                if ($sz -gt 40) { $sz = 40 }
+                $script:dot = New-Object GLDot $sz
+            } else {
+                $d = New-Object System.Windows.Forms.Form
+                $d.FormBorderStyle = 'None'
+                $d.StartPosition = 'Manual'
+                $d.TopMost = $true
+                $d.ShowInTaskbar = $false
+                $d.BackColor = [System.Drawing.Color]::FromArgb(34, 197, 94)
+                $d.Size = New-Object System.Drawing.Size(14, 14)
+                $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
+                $gp.AddEllipse(0, 0, 14, 14)
+                $d.Region = New-Object System.Drawing.Region($gp)
+                $gp.Dispose()
+                $a = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+                $d.Location = New-Object System.Drawing.Point(($a.Right - 22), ($a.Top + 8))
+                $script:dot = $d
+            }
+            if ($script:dotType -eq 'GLDot') {
+                $script:dot.add_Moved({
+                    $script:cfg.DotCustomPos = 1
+                    $script:cfg.DotPosX = $script:dot.Left
+                    $script:cfg.DotPosY = $script:dot.Top
+                    Save-Config $script:cfg
+                    Write-Log ('绿点位置已保存：(' + $script:cfg.DotPosX + ', ' + $script:cfg.DotPosY + ')')
+                })
+            }
+            Apply-DotStyle
+            Apply-DotPosition
+            $script:dot.Show()
+        } else {
+            Apply-DotStyle
+            Apply-DotPosition
+            if (-not $script:dot.Visible) { $script:dot.Show() }
+        }
+        if ($script:dotTimer -ne $null) { $script:dotTimer.Stop() }
+    } catch { }
+}
+
+function Hide-Dot {
+    try {
+        if ($script:dotTimer -ne $null) { $script:dotTimer.Stop() }
+        if ($script:dot -ne $null -and -not $script:dot.IsDisposed -and $script:dot.Visible) { $script:dot.Hide() }
+    } catch { }
+}
+
+function Hide-DotAfter($ms) {
+    try {
+        if ($script:dot -eq $null -or $script:dot.IsDisposed -or -not $script:dot.Visible) { return }
+        if ($script:dotTimer -eq $null) {
+            $script:dotTimer = New-Object System.Windows.Forms.Timer
+            $script:dotTimer.Add_Tick({ $script:dotTimer.Stop(); Hide-Dot })
+        }
+        # 已经在倒计时就别重置：心跳每 1.3 秒调一次，每拍 Stop+Start 会永远走不到头
+        if ($script:dotTimer.Enabled) { return }
+        $script:dotTimer.Interval = [Math]::Max(500, $ms)
+        $script:dotTimer.Start()
+    } catch { }
+}
+
+# ------------------------------------------------------------------ 界面搭建
+$script:cfg = Get-Config
+$script:paused = ([int]$script:cfg.Enabled -eq 0)
+$script:active = $false
+$script:camActive = @{}   # 摄像头模式：上一轮使用中程序集合
+$script:resumeTimer = $null
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'Guard_Light v1.9.3（免编译版）'
+$form.StartPosition = 'CenterScreen'
+$form.Size = New-Object System.Drawing.Size(560, 780)
+$form.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+$form.AutoScroll = $true
+
+function Put($parent, $ctrl, $x, $y, $w, $h) {
+    $ctrl.Location = New-Object System.Drawing.Point($x, $y)
+    if ($w -gt 0) { $ctrl.Size = New-Object System.Drawing.Size($w, $h) }
+    $parent.Controls.Add($ctrl)
+    return $ctrl
+}
+
+function PutLabel($parent, $text, $x, $y) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $text
+    $l.AutoSize = $true
+    return (Put $parent $l $x $y 0 0)
+}
+
+function PutGroup($parent, $text, $y, $h) {
+    $g = New-Object System.Windows.Forms.GroupBox
+    $g.Text = $text
+    return (Put $parent $g 12 $y 520 $h)
+}
+
+# 状态栏
+$script:lbStatus = New-Object System.Windows.Forms.Label
+$script:lbStatus.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 12, [System.Drawing.FontStyle]::Bold)
+$script:lbStatus.AutoSize = $true
+Put $form $script:lbStatus 12 14 0 0 | Out-Null
+
+$script:btnToggle = New-Object System.Windows.Forms.Button
+$script:btnToggle.FlatStyle = 'Flat'
+$script:btnToggle.ForeColor = [System.Drawing.Color]::White
+$script:btnToggle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
+$script:btnToggle.Add_Click({ Set-Detection $script:paused; Show-State })
+Put $form $script:btnToggle 340 10 100 30 | Out-Null
+
+$btnTest = New-Object System.Windows.Forms.Button
+$btnTest.Text = '测试提示'
+$btnTest.Text = '测试绿点'
+$btnTest.Add_Click({
+    Show-Dot
+    Hide-DotAfter 6000
+    Write-Log ((Get-Date).ToString('HH:mm:ss') + ' 测试：右上角绿点已显示 6 秒')
+})
+Put $form $btnTest 448 10 84 30 | Out-Null
+
+# 摄像头监控（唯一监控方式；进程模式已取消）
+$g1 = PutGroup $form ' 摄像头监控 ' 52 104
+PutLabel $g1 '检测方式' 12 24 | Out-Null
+$lbMode = New-Object System.Windows.Forms.Label
+$lbMode.Text = '摄像头被程序调用（读取系统使用记录）'
+$lbMode.AutoSize = $true
+Put $g1 $lbMode 100 24 0 0 | Out-Null
+
+PutLabel $g1 'EasiCamera' 12 56 | Out-Null
+$script:cbEasi = New-Object System.Windows.Forms.CheckBox
+$script:cbEasi.Text = '调用摄像头时也提示'
+$script:cbEasi.Checked = ([int]$script:cfg.EasiCameraAlert -eq 1)
+$script:cbEasi.AutoSize = $true
+Put $g1 $script:cbEasi 100 56 0 0 | Out-Null
+
+# 提示方式
+$g2 = PutGroup $form ' 提示方式 ' 162 100
+$script:cbPopup = New-Object System.Windows.Forms.CheckBox
+$script:cbPopup.Text = '摄像头被调用时，在屏幕右上角显示一个小圆点'
+$script:cbPopup.Checked = ([int]$script:cfg.Popup -eq 1)
+$script:cbPopup.AutoSize = $true
+Put $g2 $script:cbPopup 14 20 0 0 | Out-Null
+
+function Update-DotColorButton {
+    if ($script:btnDotColor -eq $null) { return }
+    $c = Get-DotColor
+    $script:btnDotColor.BackColor = $c
+    $lum = [int](($c.R * 299 + $c.G * 587 + $c.B * 114) / 1000)
+    if ($lum -gt 140) { $script:btnDotColor.ForeColor = [System.Drawing.Color]::Black }
+    else { $script:btnDotColor.ForeColor = [System.Drawing.Color]::White }
+}
+
+function On-PickDotColor {
+    $dlg = New-Object System.Windows.Forms.ColorDialog
+    $dlg.FullOpen = $true
+    $dlg.AnyColor = $true
+    $dlg.Color = Get-DotColor
+    if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        $script:cfg.DotColor = $dlg.Color.ToArgb()
+        Save-Config $script:cfg
+        Update-DotColorButton
+        Apply-DotStyle
+        Preview-Dot
+        Write-Log ((Get-Date).ToString('HH:mm:ss') + ' 绿点颜色 → #' +
+            ('{0:X2}{1:X2}{2:X2}' -f $dlg.Color.R, $dlg.Color.G, $dlg.Color.B) + '（已实时预览）')
+    }
+    $dlg.Dispose()
+}
+
+function On-DotSizeChanged {
+    $v = [int]$script:nudDotSize.Value
+    if ($v -eq [int]$script:cfg.DotSize) { return }
+    $script:cfg.DotSize = $v
+    Save-Config $script:cfg
+    Apply-DotStyle
+    Preview-Dot
+    Write-Log ((Get-Date).ToString('HH:mm:ss') + ' 绿点直径 → ' + $v + ' px（已实时预览）')
+}
+
+PutLabel $g2 '颜色' 14 54 | Out-Null
+$script:btnDotColor = New-Object System.Windows.Forms.Button
+$script:btnDotColor.Text = '颜色'
+$script:btnDotColor.FlatStyle = 'Flat'
+$script:btnDotColor.Add_Click({ On-PickDotColor })
+Update-DotColorButton
+Put $g2 $script:btnDotColor 48 51 56 24 | Out-Null
+
+PutLabel $g2 '直径' 120 54 | Out-Null
+$script:nudDotSize = New-Object System.Windows.Forms.NumericUpDown
+$script:nudDotSize.Minimum = 6
+$script:nudDotSize.Maximum = 40
+$script:nudDotSize.Value = [Math]::Min(40, [Math]::Max(6, [int]$script:cfg.DotSize))
+$script:nudDotSize.Add_ValueChanged({ On-DotSizeChanged })
+Put $g2 $script:nudDotSize 156 52 56 22 | Out-Null
+PutLabel $g2 'px' 218 54 | Out-Null
+
+$btnDotPreview = New-Object System.Windows.Forms.Button
+$btnDotPreview.Text = '预览 / 拖动'
+$btnDotPreview.Add_Click({ Preview-Dot })
+Put $g2 $btnDotPreview 250 51 88 24 | Out-Null
+
+$btnResetPos = New-Object System.Windows.Forms.Button
+$btnResetPos.Text = '恢复右上角'
+$btnResetPos.Add_Click({
+    $script:cfg.DotCustomPos = 0
+    $script:cfg.DotPosX = 0
+    $script:cfg.DotPosY = 0
+    Save-Config $script:cfg
+    if ($script:dotType -eq 'GLDot' -and $script:dot -ne $null -and -not $script:dot.IsDisposed) {
+        $script:dot.PlaceCorner()
+    }
+    Write-Log ((Get-Date).ToString('HH:mm:ss') + ' 绿点位置已恢复默认（右上角）')
+    Preview-Dot
+})
+Put $g2 $btnResetPos 344 51 88 24 | Out-Null
+
+# 高级
+$g4 = PutGroup $form ' 高级 ' 348 190
+PutLabel $g4 '轮询间隔' 14 26 | Out-Null
+$script:nudInterval = New-Object System.Windows.Forms.NumericUpDown
+$script:nudInterval.Minimum = 0.5
+$script:nudInterval.Maximum = 10
+$script:nudInterval.Increment = 0.5
+$script:nudInterval.DecimalPlaces = 1
+$iv = [decimal]([int]$script:cfg.IntervalMs) / 1000
+if ($iv -lt 0.5) { $iv = 0.5 }
+if ($iv -gt 10)  { $iv = 10 }
+$script:nudInterval.Value = $iv
+Put $g4 $script:nudInterval 100 23 70 24 | Out-Null
+PutLabel $g4 '秒（越小越灵敏，也越耗电）' 180 26 | Out-Null
+
+$script:cbAutoStart = New-Object System.Windows.Forms.CheckBox
+$script:cbAutoStart.Text = '开机自动启动（常驻后台）'
+$script:cbAutoStart.AutoSize = $true
+try { $script:cbAutoStart.Checked = ($null -ne (Get-ItemProperty -Path $script:RunKey -Name $script:RunName -ErrorAction SilentlyContinue)) } catch { }
+Put $g4 $script:cbAutoStart 14 55 0 0 | Out-Null
+
+PutLabel $g4 '快速暂停' 14 90 | Out-Null
+$b15 = New-Object System.Windows.Forms.Button
+$b15.Text = '15 分钟'
+$b15.Add_Click({ Start-Pause 15 })
+Put $g4 $b15 100 86 80 26 | Out-Null
+$b40 = New-Object System.Windows.Forms.Button
+$b40.Text = '40 分钟'
+$b40.Add_Click({ Start-Pause 40 })
+Put $g4 $b40 190 86 80 26 | Out-Null
+
+$b60 = New-Object System.Windows.Forms.Button
+$b60.Text = '1 小时'
+$b60.Add_Click({ Start-Pause 60 })
+Put $g4 $b60 280 86 80 26 | Out-Null
+PutLabel $g4 '（免编译版无全局快捷键，用上面的按钮或托盘菜单切换）' 14 130 | Out-Null
+
+$btnSave = New-Object System.Windows.Forms.Button
+$btnSave.Text = '保存设置'
+$btnSave.Add_Click({ Save-All })
+Put $form $btnSave 448 544 84 30 | Out-Null
+
+# 退出按钮放在主界面里（而不是托盘右键菜单）：
+# 右键必须只显示一个"设置"，退出入口藏在密码之后，避免暴露这是什么程序。
+$btnExit = New-Object System.Windows.Forms.Button
+$btnExit.Text = '退出'
+$btnExit.Add_Click({
+    $script:notify.Visible = $false
+    $script:timer.Stop()
+    [System.Windows.Forms.Application]::Exit()
+})
+Put $form $btnExit 352 544 84 30 | Out-Null
+
+# 日志
+$g5 = PutGroup $form ' 使用记录 ' 584 150
+$script:lbLog = New-Object System.Windows.Forms.ListBox
+$script:lbLog.IntegralHeight = $false
+Put $g5 $script:lbLog 12 22 496 96 | Out-Null
+$btnClear = New-Object System.Windows.Forms.Button
+$btnClear.Text = '清空记录'
+$btnClear.Add_Click({ $script:lbLog.Items.Clear() })
+Put $g5 $btnClear 420 122 88 24 | Out-Null
+
+# ------------------------------------------------------------------ 行为函数
+function Write-Log($text) {
+    if ($script:lbLog -ne $null) { $script:lbLog.Items.Insert(0, $text) }
+}
+
+function Update-Status {
+    $on = -not $script:paused
+    if ($on) {
+        $script:lbStatus.Text = '● 检测中'
+        $script:lbStatus.ForeColor = [System.Drawing.Color]::FromArgb(31, 157, 85)
+        $script:btnToggle.Text = '■ 停止检测'
+        $script:btnToggle.BackColor = [System.Drawing.Color]::FromArgb(217, 48, 37)
+    } else {
+        $script:lbStatus.Text = '○ 检测已关闭'
+        $script:lbStatus.ForeColor = [System.Drawing.Color]::Gray
+        $script:btnToggle.Text = '▶ 开启检测'
+        $script:btnToggle.BackColor = [System.Drawing.Color]::FromArgb(26, 127, 55)
+    }
+    $script:btnToggle.FlatAppearance.BorderSize = 0
+    $script:notify.Text = 'Guard_Light（' + $(if ($on) { '检测中' } else { '已关闭' }) + '）'
+}
+
+function Set-Detection($on) {
+    $script:paused = (-not $on)
+    $script:cfg.Enabled = $(if ($on) { 1 } else { 0 })
+    Save-Config $script:cfg
+    Write-Log $(if ($on) { '检测已【开启】' } else { '检测已【关闭】（期间不再提示）' })
+    Update-Status
+}
+
+function Show-State {
+    # 状态切换只写日志，屏幕上不弹任何东西（隐形优先）
+    if ($script:paused) { Hide-Dot }
+}
+
+function Start-Pause($minutes) {
+    Set-Detection $false
+    if ($script:resumeTimer -ne $null) { $script:resumeTimer.Stop(); $script:resumeTimer.Dispose() }
+    $script:resumeTimer = New-Object System.Windows.Forms.Timer
+    $script:resumeTimer.Interval = $minutes * 60000
+    $script:resumeTimer.Add_Tick({
+        $script:resumeTimer.Stop()
+        Set-Detection $true
+        Show-State
+    })
+    $script:resumeTimer.Start()
+    Write-Log ('已临时关闭检测，' + $minutes + ' 分钟后自动恢复')
+}
+
+function Invoke-Alert($hits) {
+    $stamp = (Get-Date).ToString('HH:mm:ss')
+    $title = '摄像头提醒'
+    $what  = '检测到程序正在使用摄像头：'
+    $detail = $hits -join '、'
+    Write-Log ('[' + $stamp + '] ' + $what + $detail)
+
+    if ([int]$script:cfg.Popup -eq 1) { Show-Dot }
+    # 提示通道只剩右上角绿点（无文字、无气泡、无声音）
+}
+
+function Save-All {
+    $script:cfg.EasiCameraAlert = $(if ($script:cbEasi.Checked) { 1 } else { 0 })
+    $script:cfg.Popup = $(if ($script:cbPopup.Checked) { 1 } else { 0 })
+    $script:cfg.IntervalMs = [int]([double]$script:nudInterval.Value * 1000)
+    Save-Config $script:cfg
+
+    $script:timer.Interval = [Math]::Max(300, [int]$script:cfg.IntervalMs)
+
+    # 开机自启
+    try {
+        if ($script:cbAutoStart.Checked) {
+            $cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot 'Guard_Light.ps1') + '" -Tray'
+            Set-ItemProperty -Path $script:RunKey -Name $script:RunName -Value $cmd -Force
+        } else {
+            Remove-ItemProperty -Path $script:RunKey -Name $script:RunName -ErrorAction SilentlyContinue
+        }
+    } catch { }
+
+    Write-Log '设置已保存'
+    [System.Windows.Forms.MessageBox]::Show($form, '已保存。', '设置', 'OK', 'Information') | Out-Null
+}
+
+# ------------------------------------------------------------------ 托盘图标
+function Show-MainWindow {
+    $form.Show()
+    $form.WindowState = 'Normal'
+    $form.Activate()
+}
+
+$script:notify = New-Object System.Windows.Forms.NotifyIcon
+$script:notify.Icon = [System.Drawing.SystemIcons]::Application
+$script:notify.Text = 'Guard_Light - 摄像头使用提示'
+$script:notify.Visible = $true
+$script:notify.Add_DoubleClick({ Show-MainWindow })
+
+# 右键：显示主界面 / 开启停止 / 退出，全部无需密码
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$miShow = New-Object System.Windows.Forms.ToolStripMenuItem '显示主界面'
+$miShow.Add_Click({ Show-MainWindow })
+$menu.Items.Add($miShow) | Out-Null
+$miToggle = New-Object System.Windows.Forms.ToolStripMenuItem '开启 / 停止检测'
+$miToggle.Add_Click({ Set-Detection $script:paused; Show-State })
+$menu.Items.Add($miToggle) | Out-Null
+$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+$miExit = New-Object System.Windows.Forms.ToolStripMenuItem '退出'
+$miExit.Add_Click({
+    if ($script:dotTimer -ne $null) { $script:dotTimer.Stop() }
+    if ($script:dot -ne $null -and -not $script:dot.IsDisposed) { $script:dot.Dispose() }
+    $script:notify.Visible = $false
+    $script:timer.Stop()
+    [System.Windows.Forms.Application]::Exit()
+})
+$menu.Items.Add($miExit) | Out-Null
+$script:notify.ContextMenuStrip = $menu
+
+# ------------------------------------------------------------------ 轮询定时器
+$script:timer = New-Object System.Windows.Forms.Timer
+$script:timer.Interval = [Math]::Max(300, [int]$script:cfg.IntervalMs)
+$script:timer.Add_Tick({
+    if ($script:paused) { return }
+    $hits = @(Get-CameraApps)
+    if ([int]$script:cfg.EasiCameraAlert -ne 1) {
+        $hits = @($hits | Where-Object { $_ -notlike '*EasiCamera*' })
+    }
+    # 摄像头模式：按"新出现的程序"触发
+    $added = @()
+    foreach ($a in $hits) { if (-not $script:camActive.ContainsKey($a)) { $added += $a } }
+    $had = $script:camActive.Count -gt 0
+    $script:camActive = @{}
+    foreach ($a in $hits) { $script:camActive[$a] = $true }
+    # 绿点是状态指示：还有程序在用就亮着，全部结束 3 秒后收起
+    if ($hits.Count -gt 0) { Show-Dot } else { Hide-DotAfter 3000 }
+    if ($added.Count -gt 0) {
+        Invoke-Alert $added
+    } elseif ($had -and $hits.Count -eq 0) {
+        $stamp = (Get-Date).ToString('HH:mm:ss')
+        Write-Log ('[' + $stamp + '] 摄像头使用已结束')
+    }
+})
+$script:timer.Start()
+
+# ------------------------------------------------------------------ 关闭行为
+$form.Add_FormClosing({
+    param($sender, $e)
+    if ($e.CloseReason -eq [System.Windows.Forms.CloseReason]::UserClosing) {
+        $e.Cancel = $true
+        $form.Hide()
+    } else {
+        $script:notify.Visible = $false
+    }
+})
+
+Update-Status
+if ($script:paused) {
+    Write-Log '检测当前处于【关闭】状态，点“开启检测”启动。'
+} else {
+    Write-Log '监听已启动，正在等待摄像头被使用……'
+}
+
+# 普通托盘工具：启动即显示主界面（合规版，无隐藏行为）。
+$form.ShowInTaskbar = $true
+
+# -Test：主界面照常隐藏，只把右上角绿点亮 6 秒（部署后肉眼验证位置/大小）
+if ($script:TestDot) {
+    Show-Dot
+    Hide-DotAfter 6000
+    Write-Log ('[' + (Get-Date).ToString('HH:mm:ss') + '] 测试：右上角绿点已显示 6 秒')
+}
+
+# /tray 自启：无参 Run() 只跑消息循环、不显示窗体；用户从托盘打开时 Show-MainWindow 再显示。
+if ($script:StartInTray) {
+    $form.Hide() | Out-Null
+    [System.Windows.Forms.Application]::Run()
+} else {
+    [System.Windows.Forms.Application]::Run($form)
+}

@@ -1,0 +1,32 @@
+@echo off
+rem ==============================================================
+rem  Cleanup-Stale.bat
+rem
+rem  Stops leftover PPTX Video Extractor processes.
+rem
+rem  When to use this:
+rem    Only when something went wrong and old instances are still
+rem    running. The usual case is an older version that popped many
+rem    stuck message boxes, leaving dozens of powershell.exe behind.
+rem    Normally you never need this file.
+rem
+rem  What it stops:
+rem    - PPTXTray.ps1            (the tray app)
+rem    - PPTXVideoExtractor.ps1  (the main window)
+rem  It does NOT touch other PowerShell windows you may have open,
+rem  because it matches on the script name in the command line.
+rem
+rem  Pure ASCII on purpose: no codepage problems in cmd.exe.
+rem ==============================================================
+setlocal
+
+echo Stopping leftover PPTX Video Extractor processes...
+echo.
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$all = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -match 'PPTXTray\.ps1|PPTXVideoExtractor\.ps1' }); if ($all.Count -eq 0) { Write-Host '  Nothing to stop - no leftover process found.' } else { foreach ($p in $all) { Write-Host ('  stopping PID ' + $p.ProcessId); try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop } catch { Write-Host ('    could not stop PID ' + $p.ProcessId) } } }"
+
+echo.
+echo Done. The tray icon should be gone from the notification area.
+echo Now double-click Start-Tray.bat to start a fresh instance.
+echo.
+pause

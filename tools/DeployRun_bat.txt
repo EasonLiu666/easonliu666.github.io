@@ -1,0 +1,127 @@
+@echo off
+setlocal enabledelayedexpansion
+
+REM ============================================================================
+REM  Guard_Light - deploy and run
+REM
+REM  Usage:  DeployRun.bat [/nopause] [/find]
+REM
+REM    /nopause   do not wait for a key press at the end (for remote/automation)
+REM    /find      also scan the whole drive for an existing copy (slow!). Without
+REM               it only the standard folder <drive>\guard_light\ is used.
+REM
+REM  Behaviour:
+REM    1. Runs with the current user's rights - no elevation, no UAC.
+REM    2. Target = <drive>\guard_light\Guard_Light.exe   (D: if writable, else
+REM       %SystemDrive%). A CD-ROM or read-only D: is detected by probing a write.
+REM    3. If the target exists and differs from the copy next to this script,
+REM       kill the running process, replace the file, start it again.
+REM       Identical bytes = nothing is touched.
+REM    4. If the target does not exist, deploy there and start it.
+REM    5. Always start with /silent (no window, no balloon).
+REM
+REM  ASCII-ONLY on purpose: cmd.exe decodes .bat as the OEM code page (936 on
+REM  Chinese Windows). Any non-ASCII byte turns into garbage commands and the
+REM  script dies with a screen full of "not recognized as an internal command".
+REM ============================================================================
+
+set "NOPAUSE="
+set "FINDMODE="
+if /i "%~1"=="/nopause" set "NOPAUSE=1"
+if /i "%~2"=="/nopause" set "NOPAUSE=1"
+if /i "%~1"=="/find" set "FINDMODE=1"
+if /i "%~2"=="/find" set "FINDMODE=1"
+
+pushd "%~dp0"
+
+set "name=Guard_Light.exe"
+set "base=%~dp0%name%"
+set "target="
+
+if not exist "!base!" (
+    echo [ERROR] %name% was not found next to this script.
+    echo         Put the exe and this bat in the same folder.
+    goto :fail
+)
+
+REM ---- pick a writable drive: D: preferred, otherwise the system drive --------
+set "root="
+if exist "D:\" (
+    > "D:\__gl_probe.tmp" echo x 2>nul
+    if exist "D:\__gl_probe.tmp" (
+        del /f /q "D:\__gl_probe.tmp" >nul 2>&1
+        set "root=D:\"
+    )
+)
+if not defined root set "root=%SystemDrive%\"
+
+set "target=!root!guard_light\!name!"
+
+REM ---- optional deep search ---------------------------------------------------
+if defined FINDMODE (
+    echo [INFO] scanning !root! for existing copies (this can take a while)...
+    for /f "delims=" %%p in ('where /R "!root!" /F "!name!" 2^>nul') do (
+        if not defined found set "found=%%~p"
+        echo "%%~p" | find /i "\guard_light\" >nul
+        if not errorlevel 1 set "found=%%~p"
+    )
+    if defined found (
+        set "target=!found!"
+        echo [INFO] using existing copy: "!target!"
+    )
+)
+
+echo [INFO] target: "!target!"
+
+REM ---- deploy / update --------------------------------------------------------
+if not exist "!target!" goto :deploy_new
+
+fc /b "!base!" "!target!" >nul 2>&1
+if errorlevel 2 (
+    echo [ERROR] cannot compare: "!target!"
+    goto :fail
+)
+if errorlevel 1 goto :update
+echo [OK] already up to date
+goto :start_it
+
+:update
+echo [INFO] different version, replacing...
+taskkill /f /im "!name!" >nul 2>&1
+attrib -r -s -h "!target!" >nul 2>&1
+del /f /q "!target!" >nul 2>&1
+copy /Y "!base!" "!target!" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] copy failed: "!base!" -^> "!target!"
+    goto :fail
+)
+echo [OK] replaced
+goto :start_it
+
+:deploy_new
+if not exist "!root!guard_light" mkdir "!root!guard_light" >nul 2>&1
+copy /Y "!base!" "!target!" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] copy failed: "!base!" -^> "!target!"
+    goto :fail
+)
+echo [OK] deployed to "!target!"
+
+:start_it
+tasklist /nh /fi "imagename eq !name!" 2>nul | find /i "!name!" >nul
+if errorlevel 1 (
+    for %%i in ("!target!") do set "tdir=%%~dpi"
+    start "" /D "!tdir!" "!target!" /silent
+    echo [OK] started
+) else (
+    echo [OK] already running
+)
+
+popd
+if not defined NOPAUSE pause
+exit /b 0
+
+:fail
+popd
+if not defined NOPAUSE pause
+exit /b 1
