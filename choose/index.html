@@ -229,6 +229,7 @@
     background: var(--chip-picked); color: var(--ink-faint);
     text-decoration: line-through; opacity: .6;
   }
+  .chips-empty { font-size: 12px; color: var(--ink-faint); padding: 6px 2px; }
   .overlay {
     position: fixed; inset: 0; z-index: 20; background: var(--overlay);
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
@@ -2188,8 +2189,14 @@ void main(){
 <script>
 (function () {
   'use strict';
-  var KEY = 'rollcall-glass-v3';
-  var DEMO = [
+  var SPECIAL = /\/2027special(\/|$)/.test(location.pathname);
+  var KEY = SPECIAL ? 'rollcall-glass-2027special-v1' : 'rollcall-glass-v4';
+  var SAMPLE = [
+    { id: '01', name: '林知夏' }, { id: '02', name: '周予安' }, { id: '03', name: '陈亦舟' },
+    { id: '04', name: '苏晚晴' }, { id: '05', name: '沈知行' }, { id: '06', name: '顾清和' },
+    { id: '07', name: '许星阑' }, { id: '08', name: '陆时安' }
+  ];
+  var DEMO = SPECIAL ? [
     { id: '01', name: '朝鹿鸣' }, { id: '02', name: '陈泽瑞' }, { id: '03', name: '邓博轩' }, { id: '04', name: '窦泽贤' },
     { id: '05', name: '杜睿涵' }, { id: '06', name: '杜润泽' }, { id: '07', name: '范玥然' }, { id: '08', name: '冯鑫博' },
     { id: '09', name: '傅子玄' }, { id: '10', name: '巩书辰' }, { id: '11', name: '国逸轩' }, { id: '12', name: '胡恺涵' },
@@ -2207,7 +2214,8 @@ void main(){
     { id: '57', name: '邱映臣' }, { id: '58', name: '郑佳宜' }, { id: '59', name: '周莫洋' }, { id: '60', name: '邹佳颖' },
     { id: '61', name: '贾梓霏' }, { id: '62', name: '丁轩' }, { id: '63', name: '米瑞' }, { id: '64', name: '钱一鸣' },
     { id: '65', name: '张洛嘉' }, { id: '66', name: '贺紫儿' }, { id: '67', name: '海勒根' }
-  ];
+  ] : [];
+  var SAMPLE_LIST = SPECIAL ? DEMO : SAMPLE;
   var PRESETS = {
     mist: { base:'#f3f7fc', line:'rgba(66,102,148,.045)', blobs:[
       {x:.12,y:.12,r:.58,c0:'rgba(186,218,255,.72)',c1:'rgba(186,218,255,0)'},
@@ -2336,12 +2344,17 @@ void main(){
     var el = document.createElement('div');
     el.className = 'empty';
     el.innerHTML = '<div class="empty-ring"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M7 7l1.5 1.5M15.5 15.5L17 17M17 7l-1.5 1.5M8.5 15.5L7 17"/></svg></div>' +
-      '<div class="empty-title">准备就绪</div><div class="empty-sub">点击「开始点名」或按空格键</div>';
+      '<div class="empty-title">' + (state.roster.length ? '准备就绪' : '还没有名单') + '</div>' +
+      '<div class="empty-sub">' + (state.roster.length ? '点击「开始点名」或按空格键' : '点右上角「名单」粘贴或导入学生姓名') + '</div>';
     $('stage').appendChild(el);
   }
   function renderChips() {
     var box = $('chips');
     box.innerHTML = '';
+    if (!state.roster.length) {
+      box.innerHTML = '<span class="chips-empty">名单为空 · 点右上角「名单」导入后显示全部候选</span>';
+      return;
+    }
     state.roster.forEach(function (x) {
       var c = document.createElement('span');
       var picked = state.picked.indexOf(keyOf(x)) !== -1;
@@ -2356,9 +2369,9 @@ void main(){
     $('countVal').textContent = state.count;
     $('btnMinus').disabled = state.count <= 1;
     $('btnPlus').disabled = state.count >= 10;
-    $('chipHint').textContent = p ? '抽过的自动置灰' : '本轮已抽完，点「重置本轮」开始新轮';
+    $('chipHint').textContent = !state.roster.length ? '尚未导入名单' : (p ? '抽过的自动置灰' : '本轮已抽完，点「重置本轮」开始新轮');
     $('startLabel').textContent = rolling ? '停止点名' : '开始点名';
-    $('subtitle').textContent = rolling ? '正在抽取…' : '随机点名 · 本轮不重复';
+    $('subtitle').textContent = rolling ? '正在抽取…' : (state.roster.length ? '随机点名 · 本轮不重复' : '随机点名 · 先导入名单');
   }
   function renderHistory() {
     var box = $('histList');
@@ -2584,7 +2597,7 @@ void main(){
     save(); renderEmpty(); renderAll(); closeModal();
     toast('已保存 ' + list.length + ' 位学生');
   });
-  $('btnDemo').addEventListener('click', function () { $('rosterInput').value = DEMO.map(function (x) { return x.id + ' ' + x.name; }).join('\n'); });
+  $('btnDemo').addEventListener('click', function () { $('rosterInput').value = SAMPLE_LIST.map(function (x) { return x.id + ' ' + x.name; }).join('\n'); });
   $('btnResetWeights').addEventListener('click', function () {
     state.roster.forEach(function (x) { x.weight = 1; });
     save(); renderWeights(); renderChips(); toast('全部权重已还原为 1');
