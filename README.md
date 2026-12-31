@@ -44,8 +44,9 @@ git push -u origin main
 
 ## /videos —— 2027 元旦联欢会直播回放
 
-`https://easonliu666.github.io/videos/` —— 飞杨八班 2027 元旦联欢会直播回放页面（在线预览 / 15 段原画截片下载 / 48 张截图 + ZIP）。
+`https://easonliu666.github.io/videos/` —— 飞杨八班 2027 元旦联欢会直播回放页面（在线预览 / 自定义起止时间剪取片段 / 15 段原画截片下载 / 48 张截图 + ZIP）。
 
 - 页面与截图、30 秒速览、`shots.zip` 在 `videos/`；**原画视频（1080p/30fps/3 Mbps，3.38 GB）不在仓库里**（Pages 单站上限 1 GB），放在 GitHub Releases：tag `videos-2027` 的 `part-00.mp4` … `part-14.mp4`（OBS 本地录像 stream-copy 无损转封装 + 关键帧切段）
-- `videos/manifest.json` 记录 15 段起止时间/大小与 48 张截图时间点
-- 重新生成页面：`/tmp/videos_build/build_page2.py`（不保留，长期以 `videos/index.html` 为准）
+- **自定义片段（浏览器内现剪）**：母带按关键帧无损再切成 144 个约 1 分钟的小段 `c000.mp4` … `c143.mp4`（3.38 GB），放在 Release `clips-2027`；页面 `videos/trim.js` 在浏览器里用 ffmpeg.wasm（`videos/ffmpeg/`：ffmpeg.js + 814.ffmpeg.js + ffmpeg-core.js/.wasm，单线程 core）拉取覆盖区间的小段（经 gh-proxy.com / ghproxy.cfd 等带 CORS 的 GitHub 中转，Release 资产本身无 CORS 头）→ concat 解复用器 `inpoint/outpoint` + `-c copy` 无损剪出 `out.mp4`（不重编码，起点按关键帧对齐、最多提前约 8 秒）→ Blob 下载。最长 5 分钟，会话内缓存最近 3 个小段
+- `videos/manifest.json` 记录 15 段起止时间/大小、48 张截图时间点、`customClip.chunks`（144 个小段起止/大小）
+- 重新生成页面：`/tmp/videos_build/build_page3.py`（不保留，长期以 `videos/index.html` 为准）
