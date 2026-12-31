@@ -614,12 +614,19 @@ const TOTAL_DUR = 8629.74;
           setStatus(s.text);
         },
         onProgress: (p) => {
-          if (p.phase !== 'fetch') return;
+          if (p.phase !== 'fetch' && p.phase !== 'engine') return;
           const pct = p.total ? Math.min(100, p.loaded / p.total * 100) : 0;
-          bar.className = 'cut-bar on'; barFill.style.width = pct.toFixed(1) + '%';
+          bar.className = 'cut-bar on';
+          if (p.total) barFill.style.width = pct.toFixed(1) + '%';
           const sp = p.speed > 0 ? p.speed : 0;
-          const eta = sp > 0 ? Math.ceil(Math.max(0, p.total - p.loaded) / sp) : 0;
-          setStatus('下载原片小段 ' + p.index + '/' + p.count + ' · ' + (p.loaded/1048576).toFixed(1) + ' / ' + (p.total/1048576).toFixed(1) + ' MB（' + pct.toFixed(0) + '%）· ' + (sp/1048576).toFixed(1) + ' MB/s · 约剩 ' + eta + ' 秒');
+          const eta = (sp > 0 && p.total) ? (' · 约剩 ' + Math.ceil(Math.max(0, p.total - p.loaded) / sp) + ' 秒') : '';
+          const parts = [p.loaded / 1048576, p.total ? p.total / 1048576 : 0];
+          const sizeTxt = parts[0].toFixed(1) + (p.total ? ' / ' + parts[1].toFixed(1) + ' MB（' + pct.toFixed(0) + '%）' : ' MB');
+          if (p.phase === 'engine') {
+            setStatus('加载剪取引擎（首次约 32 MB，之后走浏览器缓存）· ' + sizeTxt + ' · ' + (sp/1048576).toFixed(1) + ' MB/s' + eta);
+          } else {
+            setStatus('下载原片小段 ' + p.index + '/' + p.count + ' · ' + sizeTxt + ' · ' + (sp/1048576).toFixed(1) + ' MB/s' + eta);
+          }
         }
       }).then((res) => {
         setBusy(false);

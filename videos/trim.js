@@ -39,6 +39,7 @@
 
   // ---------- 引擎 ----------
   var enginePromise = null;
+  var wasmBytes = null, wasmBlobUrl = null;
   var lastLogs = [];
 
   function loadScript(src) {
@@ -52,16 +53,23 @@
     });
   }
 
-  function ensureEngine() {
+  // 自己把 32 MB 的 ffmpeg-core.wasm 流式拉下来（带进度），再以 blob URL 交给 ffmpeg.wasm
+  function ensureEngine(onProg) {
     if (!enginePromise) {
       enginePromise = loadScript(FF_DIR + 'ffmpeg.js').then(function () {
-        var ff = new window.FFmpegWASM.FFmpeg();
-        ff.on('log', function (e) {
-          if (e && e.message) { lastLogs.push(e.message); if (lastLogs.length > 20) lastLogs.shift(); }
-        });
         var coreURL = new URL(FF_DIR + 'ffmpeg-core.js', location.href).href;
         var wasmURL = new URL(FF_DIR + 'ffmpeg-core.wasm', location.href).href;
-        return ff.load({ coreURL: coreURL, wasmURL: wasmURL }).then(function () { return ff; });
+        var p = wasmBytes ? Promise.resolve(wasmBytes) : downloadStream(wasmURL, 0, function (loaded, total, speed) {
+          try { onProg && onProg(loaded, total, speed); } catch (e) {}
+        }).then(function (b) { wasmBytes = b; return b; });
+        return p.then(function (bytes) {
+          if (!wasmBlobUrl) wasmBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }));
+          var ff = new window.FFmpegWASM.FFmpeg();
+          ff.on('log', function (e) {
+            if (e && e.message) { lastLogs.push(e.message); if (lastLogs.length > 20) lastLogs.shift(); }
+          });
+          return ff.load({ coreURL: coreURL, wasmURL: wasmBlobUrl }).then(function () { return ff; });
+        });
       });
       enginePromise.catch(function () { enginePromise = null; });
     }
@@ -158,7 +166,11 @@
     var doneBytes = 0, datas = [], ff = null;
 
     stage({ stage: 'engine', text: '正在加载剪取引擎（首次约 32 MB，之后走浏览器缓存）…' });
-    return ensureEngine().then(function (engine) {
+    return ensureEngine(function (loaded, total, speed) {
+      try {
+        opts.onProgress && opts.onProgress({ phase: 'engine', loaded: loaded, total: total, speed: speed });
+      } catch (e) {}
+    }).then(function (engine) {
       ff = engine;
       stage({ stage: 'fetch', text: '正在下载原片小段…' });
       var seq = Promise.resolve();
