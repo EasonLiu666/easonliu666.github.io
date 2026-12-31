@@ -41,3 +41,11 @@ git push -u origin main
 仓库设置 → Pages → Source 选 `main` / root，访问 `https://easonliu666.github.io/tools/`。
 
 `tools/.nojekyll` 已生成，禁用 Jekyll 处理。
+
+## /videos —— 2027 元旦联欢会直播回放
+
+`https://easonliu666.github.io/videos/` —— 飞杨八班 2027 元旦联欢会直播回放页面（在线预览 / 15 段原画截片下载 / 48 张截图 + ZIP）。
+
+- 页面与截图、30 秒速览、`shots.zip` 在 `videos/`；**原画视频（1080p/30fps/3 Mbps，3.38 GB）不在仓库里**（Pages 单站上限 1 GB），放在 GitHub Releases：tag `videos-2027` 的 `part-00.mp4` … `part-14.mp4`（OBS 本地录像 stream-copy 无损转封装 + 关键帧切段）
+- `videos/manifest.json` 记录 15 段起止时间/大小与 48 张截图时间点
+- 重新生成页面：`/tmp/videos_build/build_page2.py`（不保留，长期以 `videos/index.html` 为准）
