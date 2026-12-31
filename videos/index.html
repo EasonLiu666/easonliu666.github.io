@@ -303,7 +303,7 @@
       <div class="stage" id="stage">
         <video id="mainVideo" controls playsinline preload="metadata" poster="posters/part-01.jpg"></video>
         <div class="fail" id="failBox">
-          <div>当前浏览器不能直接在线播放这段原画（常见于 Safari / 微信内置浏览器）。</div>
+          <div>视频加载失败：几个镜像线路都没连上（或浏览器不支持这种编码，常见于 Safari / 微信内置浏览器）。</div>
           <div><a id="failDl" href="#" download>点这里下载这一段 mp4</a>，用系统播放器打开即可，画质完全一样。</div>
         </div>
       </div>
@@ -320,7 +320,7 @@
       </div>
       <div class="part-strip" id="partStrip" aria-label="分段选择"></div>
     </div>
-    <p class="hint" id="playerHint">视频文件本体放在 GitHub Releases（仓库单页限 1 GB 放不下 3.4 GB 原画），页面通过它直连播放 / 下载。</p>
+    <p class="hint" id="playerHint">视频文件本体放在 GitHub Releases（仓库单页限 1 GB 放不下 3.4 GB 原画）。国内直连 github.com 常被阻断，页面会自动依次尝试镜像线路（ghproxy.io → gh-proxy.org → gh-proxy.com → 直连）播放和下载。</p>
   </section>
 
   <!-- 速览 -->
@@ -415,7 +415,7 @@
   </div>
 </div>
 
-<script src="trim.js"></script>
+<script src="trim.js?v=2"></script>
 <script>
 const PARTS = [{"i": 0, "file": "part-00.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-00.mp4", "poster": "posters/part-01.jpg", "start": 0.0, "end": 602.31, "dur": 602.31, "size": 236118772, "label": "00:00:00 – 00:10:02", "durLabel": "10:02"}, {"i": 1, "file": "part-01.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-01.mp4", "poster": "posters/part-02.jpg", "start": 602.31, "end": 1207.51, "dur": 605.2, "size": 237306785, "label": "00:10:02 – 00:20:08", "durLabel": "10:05"}, {"i": 2, "file": "part-02.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-02.mp4", "poster": "posters/part-03.jpg", "start": 1207.51, "end": 1802.14, "dur": 594.63, "size": 233162568, "label": "00:20:08 – 00:30:02", "durLabel": "09:55"}, {"i": 3, "file": "part-03.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-03.mp4", "poster": "posters/part-04.jpg", "start": 1802.14, "end": 2405.98, "dur": 603.83, "size": 236770581, "label": "00:30:02 – 00:40:06", "durLabel": "10:04"}, {"i": 4, "file": "part-04.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-04.mp4", "poster": "posters/part-05.jpg", "start": 2405.98, "end": 3007.91, "dur": 601.93, "size": 236022805, "label": "00:40:06 – 00:50:08", "durLabel": "10:02"}, {"i": 5, "file": "part-05.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-05.mp4", "poster": "posters/part-06.jpg", "start": 3007.91, "end": 3604.34, "dur": 596.43, "size": 233859767, "label": "00:50:08 – 01:00:04", "durLabel": "09:56"}, {"i": 6, "file": "part-06.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-06.mp4", "poster": "posters/part-07.jpg", "start": 3604.34, "end": 4202.08, "dur": 597.73, "size": 234369716, "label": "01:00:04 – 01:10:02", "durLabel": "09:58"}, {"i": 7, "file": "part-07.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-07.mp4", "poster": "posters/part-08.jpg", "start": 4202.08, "end": 4802.28, "dur": 600.2, "size": 235337194, "label": "01:10:02 – 01:20:02", "durLabel": "10:00"}, {"i": 8, "file": "part-08.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-08.mp4", "poster": "posters/part-09.jpg", "start": 4802.28, "end": 5403.01, "dur": 600.73, "size": 235549579, "label": "01:20:02 – 01:30:03", "durLabel": "10:01"}, {"i": 9, "file": "part-09.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-09.mp4", "poster": "posters/part-10.jpg", "start": 5403.01, "end": 6001.08, "dur": 598.07, "size": 234503354, "label": "01:30:03 – 01:40:01", "durLabel": "09:58"}, {"i": 10, "file": "part-10.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-10.mp4", "poster": "posters/part-11.jpg", "start": 6001.08, "end": 6600.54, "dur": 599.47, "size": 235053049, "label": "01:40:01 – 01:50:01", "durLabel": "09:59"}, {"i": 11, "file": "part-11.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-11.mp4", "poster": "posters/part-12.jpg", "start": 6600.54, "end": 7205.94, "dur": 605.4, "size": 237382139, "label": "01:50:01 – 02:00:06", "durLabel": "10:05"}, {"i": 12, "file": "part-12.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-12.mp4", "poster": "posters/part-13.jpg", "start": 7205.94, "end": 7805.88, "dur": 599.93, "size": 235236619, "label": "02:00:06 – 02:10:06", "durLabel": "10:00"}, {"i": 13, "file": "part-13.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-13.mp4", "poster": "posters/part-14.jpg", "start": 7805.88, "end": 8404.91, "dur": 599.03, "size": 234885989, "label": "02:10:06 – 02:20:05", "durLabel": "09:59"}, {"i": 14, "file": "part-14.mp4", "url": "https://github.com/EasonLiu666/easonliu666.github.io/releases/download/videos-2027/part-14.mp4", "poster": "posters/part-15.jpg", "start": 8404.91, "end": 8629.74, "dur": 224.83, "size": 88159697, "label": "02:20:05 – 02:23:50", "durLabel": "03:45"}];
 const SHOTS = [{"i": 0, "t": 25, "tc": "00:25", "file": "shots/shot-01.jpg", "thumb": "shots/thumbs/shot-01.jpg", "download": "飞杨八班_2027元旦联欢会_截图_01.jpg"}, {"i": 1, "t": 205, "tc": "03:25", "file": "shots/shot-02.jpg", "thumb": "shots/thumbs/shot-02.jpg", "download": "飞杨八班_2027元旦联欢会_截图_02.jpg"}, {"i": 2, "t": 505, "tc": "08:25", "file": "shots/shot-03.jpg", "thumb": "shots/thumbs/shot-03.jpg", "download": "飞杨八班_2027元旦联欢会_截图_03.jpg"}, {"i": 3, "t": 665, "tc": "11:05", "file": "shots/shot-04.jpg", "thumb": "shots/thumbs/shot-04.jpg", "download": "飞杨八班_2027元旦联欢会_截图_04.jpg"}, {"i": 4, "t": 845, "tc": "14:05", "file": "shots/shot-05.jpg", "thumb": "shots/thumbs/shot-05.jpg", "download": "飞杨八班_2027元旦联欢会_截图_05.jpg"}, {"i": 5, "t": 1045, "tc": "17:25", "file": "shots/shot-06.jpg", "thumb": "shots/thumbs/shot-06.jpg", "download": "飞杨八班_2027元旦联欢会_截图_06.jpg"}, {"i": 6, "t": 1125, "tc": "18:45", "file": "shots/shot-07.jpg", "thumb": "shots/thumbs/shot-07.jpg", "download": "飞杨八班_2027元旦联欢会_截图_07.jpg"}, {"i": 7, "t": 1365, "tc": "22:45", "file": "shots/shot-08.jpg", "thumb": "shots/thumbs/shot-08.jpg", "download": "飞杨八班_2027元旦联欢会_截图_08.jpg"}, {"i": 8, "t": 1485, "tc": "24:45", "file": "shots/shot-09.jpg", "thumb": "shots/thumbs/shot-09.jpg", "download": "飞杨八班_2027元旦联欢会_截图_09.jpg"}, {"i": 9, "t": 1725, "tc": "28:45", "file": "shots/shot-10.jpg", "thumb": "shots/thumbs/shot-10.jpg", "download": "飞杨八班_2027元旦联欢会_截图_10.jpg"}, {"i": 10, "t": 1885, "tc": "31:25", "file": "shots/shot-11.jpg", "thumb": "shots/thumbs/shot-11.jpg", "download": "飞杨八班_2027元旦联欢会_截图_11.jpg"}, {"i": 11, "t": 2085, "tc": "34:45", "file": "shots/shot-12.jpg", "thumb": "shots/thumbs/shot-12.jpg", "download": "飞杨八班_2027元旦联欢会_截图_12.jpg"}, {"i": 12, "t": 2285, "tc": "38:05", "file": "shots/shot-13.jpg", "thumb": "shots/thumbs/shot-13.jpg", "download": "飞杨八班_2027元旦联欢会_截图_13.jpg"}, {"i": 13, "t": 2345, "tc": "39:05", "file": "shots/shot-14.jpg", "thumb": "shots/thumbs/shot-14.jpg", "download": "飞杨八班_2027元旦联欢会_截图_14.jpg"}, {"i": 14, "t": 2605, "tc": "43:25", "file": "shots/shot-15.jpg", "thumb": "shots/thumbs/shot-15.jpg", "download": "飞杨八班_2027元旦联欢会_截图_15.jpg"}, {"i": 15, "t": 2785, "tc": "46:25", "file": "shots/shot-16.jpg", "thumb": "shots/thumbs/shot-16.jpg", "download": "飞杨八班_2027元旦联欢会_截图_16.jpg"}, {"i": 16, "t": 2885, "tc": "48:05", "file": "shots/shot-17.jpg", "thumb": "shots/thumbs/shot-17.jpg", "download": "飞杨八班_2027元旦联欢会_截图_17.jpg"}, {"i": 17, "t": 3105, "tc": "51:45", "file": "shots/shot-18.jpg", "thumb": "shots/thumbs/shot-18.jpg", "download": "飞杨八班_2027元旦联欢会_截图_18.jpg"}, {"i": 18, "t": 3245, "tc": "54:05", "file": "shots/shot-19.jpg", "thumb": "shots/thumbs/shot-19.jpg", "download": "飞杨八班_2027元旦联欢会_截图_19.jpg"}, {"i": 19, "t": 3585, "tc": "59:45", "file": "shots/shot-20.jpg", "thumb": "shots/thumbs/shot-20.jpg", "download": "飞杨八班_2027元旦联欢会_截图_20.jpg"}, {"i": 20, "t": 3605, "tc": "1:00:05", "file": "shots/shot-21.jpg", "thumb": "shots/thumbs/shot-21.jpg", "download": "飞杨八班_2027元旦联欢会_截图_21.jpg"}, {"i": 21, "t": 3805, "tc": "1:03:25", "file": "shots/shot-22.jpg", "thumb": "shots/thumbs/shot-22.jpg", "download": "飞杨八班_2027元旦联欢会_截图_22.jpg"}, {"i": 22, "t": 4105, "tc": "1:08:25", "file": "shots/shot-23.jpg", "thumb": "shots/thumbs/shot-23.jpg", "download": "飞杨八班_2027元旦联欢会_截图_23.jpg"}, {"i": 23, "t": 4165, "tc": "1:09:25", "file": "shots/shot-24.jpg", "thumb": "shots/thumbs/shot-24.jpg", "download": "飞杨八班_2027元旦联欢会_截图_24.jpg"}, {"i": 24, "t": 4325, "tc": "1:12:05", "file": "shots/shot-25.jpg", "thumb": "shots/thumbs/shot-25.jpg", "download": "飞杨八班_2027元旦联欢会_截图_25.jpg"}, {"i": 25, "t": 4505, "tc": "1:15:05", "file": "shots/shot-26.jpg", "thumb": "shots/thumbs/shot-26.jpg", "download": "飞杨八班_2027元旦联欢会_截图_26.jpg"}, {"i": 26, "t": 4725, "tc": "1:18:45", "file": "shots/shot-27.jpg", "thumb": "shots/thumbs/shot-27.jpg", "download": "飞杨八班_2027元旦联欢会_截图_27.jpg"}, {"i": 27, "t": 4865, "tc": "1:21:05", "file": "shots/shot-28.jpg", "thumb": "shots/thumbs/shot-28.jpg", "download": "飞杨八班_2027元旦联欢会_截图_28.jpg"}, {"i": 28, "t": 5045, "tc": "1:24:05", "file": "shots/shot-29.jpg", "thumb": "shots/thumbs/shot-29.jpg", "download": "飞杨八班_2027元旦联欢会_截图_29.jpg"}, {"i": 29, "t": 5245, "tc": "1:27:25", "file": "shots/shot-30.jpg", "thumb": "shots/thumbs/shot-30.jpg", "download": "飞杨八班_2027元旦联欢会_截图_30.jpg"}, {"i": 30, "t": 5405, "tc": "1:30:05", "file": "shots/shot-31.jpg", "thumb": "shots/thumbs/shot-31.jpg", "download": "飞杨八班_2027元旦联欢会_截图_31.jpg"}, {"i": 31, "t": 5745, "tc": "1:35:45", "file": "shots/shot-32.jpg", "thumb": "shots/thumbs/shot-32.jpg", "download": "飞杨八班_2027元旦联欢会_截图_32.jpg"}, {"i": 32, "t": 5825, "tc": "1:37:05", "file": "shots/shot-33.jpg", "thumb": "shots/thumbs/shot-33.jpg", "download": "飞杨八班_2027元旦联欢会_截图_33.jpg"}, {"i": 33, "t": 6025, "tc": "1:40:25", "file": "shots/shot-34.jpg", "thumb": "shots/thumbs/shot-34.jpg", "download": "飞杨八班_2027元旦联欢会_截图_34.jpg"}, {"i": 34, "t": 6145, "tc": "1:42:25", "file": "shots/shot-35.jpg", "thumb": "shots/thumbs/shot-35.jpg", "download": "飞杨八班_2027元旦联欢会_截图_35.jpg"}, {"i": 35, "t": 6445, "tc": "1:47:25", "file": "shots/shot-36.jpg", "thumb": "shots/thumbs/shot-36.jpg", "download": "飞杨八班_2027元旦联欢会_截图_36.jpg"}, {"i": 36, "t": 6625, "tc": "1:50:25", "file": "shots/shot-37.jpg", "thumb": "shots/thumbs/shot-37.jpg", "download": "飞杨八班_2027元旦联欢会_截图_37.jpg"}, {"i": 37, "t": 6765, "tc": "1:52:45", "file": "shots/shot-38.jpg", "thumb": "shots/thumbs/shot-38.jpg", "download": "飞杨八班_2027元旦联欢会_截图_38.jpg"}, {"i": 38, "t": 6905, "tc": "1:55:05", "file": "shots/shot-39.jpg", "thumb": "shots/thumbs/shot-39.jpg", "download": "飞杨八班_2027元旦联欢会_截图_39.jpg"}, {"i": 39, "t": 7025, "tc": "1:57:05", "file": "shots/shot-40.jpg", "thumb": "shots/thumbs/shot-40.jpg", "download": "飞杨八班_2027元旦联欢会_截图_40.jpg"}, {"i": 40, "t": 7225, "tc": "2:00:25", "file": "shots/shot-41.jpg", "thumb": "shots/thumbs/shot-41.jpg", "download": "飞杨八班_2027元旦联欢会_截图_41.jpg"}, {"i": 41, "t": 7525, "tc": "2:05:25", "file": "shots/shot-42.jpg", "thumb": "shots/thumbs/shot-42.jpg", "download": "飞杨八班_2027元旦联欢会_截图_42.jpg"}, {"i": 42, "t": 7605, "tc": "2:06:45", "file": "shots/shot-43.jpg", "thumb": "shots/thumbs/shot-43.jpg", "download": "飞杨八班_2027元旦联欢会_截图_43.jpg"}, {"i": 43, "t": 7905, "tc": "2:11:45", "file": "shots/shot-44.jpg", "thumb": "shots/thumbs/shot-44.jpg", "download": "飞杨八班_2027元旦联欢会_截图_44.jpg"}, {"i": 44, "t": 8065, "tc": "2:14:25", "file": "shots/shot-45.jpg", "thumb": "shots/thumbs/shot-45.jpg", "download": "飞杨八班_2027元旦联欢会_截图_45.jpg"}, {"i": 45, "t": 8125, "tc": "2:15:25", "file": "shots/shot-46.jpg", "thumb": "shots/thumbs/shot-46.jpg", "download": "飞杨八班_2027元旦联欢会_截图_46.jpg"}, {"i": 46, "t": 8305, "tc": "2:18:25", "file": "shots/shot-47.jpg", "thumb": "shots/thumbs/shot-47.jpg", "download": "飞杨八班_2027元旦联欢会_截图_47.jpg"}, {"i": 47, "t": 8565, "tc": "2:22:45", "file": "shots/shot-48.jpg", "thumb": "shots/thumbs/shot-48.jpg", "download": "飞杨八班_2027元旦联欢会_截图_48.jpg"}];
@@ -444,33 +444,107 @@ const TOTAL_DUR = 8629.74;
     strip.appendChild(b);
   });
 
+  // ---- 线路：国内直连 github.com 常被阻断，自动按顺序切换镜像 ----
+  const MIRRORS = [
+    { name: 'ghproxy.io',     p: 'https://ghproxy.io/' },
+    { name: 'gh-proxy.org',   p: 'https://gh-proxy.org/' },
+    { name: 'gh-proxy.com',   p: 'https://gh-proxy.com/' },
+    { name: 'GitHub 直连',    p: '' }
+  ];
+  let pref = 0;        // 已验证可用的线路
+  let cand = 0;        // 本次播放正在尝试的线路
+  let wd = 0;          // 起播看门狗
+  let loadSeq = 0;     // 防止旧线路的回调串台
+
+  function srcFor(i, mi){ return MIRRORS[mi].p + PARTS[i].url; }
+
+  function setFailDl(){
+    const a = $('failDl');
+    a.href = srcFor(cur, cand);
+    a.setAttribute('download', PARTS[cur].file);
+  }
+  // 卡片里的「下载原画」统一切到已验证的线路
+  function syncLinks(){
+    document.querySelectorAll('a[data-gh]').forEach(a => {
+      a.href = MIRRORS[pref].p + a.getAttribute('data-gh');
+    });
+  }
+
+  function startSrc(autoplay){
+    const seq = ++loadSeq;
+    clearTimeout(wd);
+    const p = PARTS[cur];
+    video.src = srcFor(cur, cand);
+    video.poster = p.poster;
+    video.load();
+    setFailDl();
+    if (autoplay) {
+      const pr = video.play();
+      if (pr && pr.catch) pr.catch(()=>{});
+    }
+    wd = setTimeout(() => {          // 8 秒还没拿到元数据 → 这条线路不通，换下一条
+      if (seq === loadSeq && video.readyState < 1) nextMirror();
+    }, 8000);
+  }
+
+  function nextMirror(){
+    clearTimeout(wd);
+    if (cand + 1 < MIRRORS.length) {
+      cand++;
+      startSrc(true);
+    } else {
+      stage.classList.add('failed');
+    }
+  }
+
   function loadPart(i, autoplay){
     i = Math.max(0, Math.min(PARTS.length - 1, i));
     cur = i;
+    cand = pref;
     const p = PARTS[i];
     stage.classList.remove('failed');
-    video.src = p.url;
-    video.poster = p.poster;
-    video.load();
     $('nowIdx').textContent = '第 ' + (i+1) + ' 段';
     $('nowTime').textContent = p.label;
     $('nowSize').textContent = fmtBytes(p.size);
-    $('failDl').href = p.url;
     $('prevBtn').disabled = (i === 0);
     $('nextBtn').disabled = (i === PARTS.length - 1);
     [...strip.children].forEach((c, k) => c.classList.toggle('active', k === i));
     const active = strip.children[i];
     if (active && active.scrollIntoView) active.scrollIntoView({block:'nearest', inline:'center', behavior:'smooth'});
-    if (autoplay) {
-      const pr = video.play();
-      if (pr && pr.catch) pr.catch(()=>{});
-    }
+    startSrc(autoplay);
   }
+
+  video.addEventListener('loadedmetadata', () => {
+    clearTimeout(wd);
+    if (pref !== cand) { pref = cand; syncLinks(); }
+  });
+  video.addEventListener('error', () => {
+    if (!video.currentSrc && video.readyState === 0 && loadSeq === 0) return;
+    nextMirror();
+  });
+
+  // 播放中途卡住（镜像限速 / 掉线）超过 20 秒 → 换下一条线路并接回原位置
+  let lastMove = Date.now();
+  video.addEventListener('timeupdate', () => { lastMove = Date.now(); });
+  setInterval(() => {
+    if (stage.classList.contains('failed') || video.paused || video.ended || video.seeking) { lastMove = Date.now(); return; }
+    if (Date.now() - lastMove > 20000 && cand + 1 < MIRRORS.length) {
+      const pos = video.currentTime;
+      cand++;
+      startSrc(false);
+      const onMeta = () => {
+        video.removeEventListener('loadedmetadata', onMeta);
+        try { video.currentTime = pos; } catch (e) {}
+        const pr = video.play(); if (pr && pr.catch) pr.catch(()=>{});
+      };
+      video.addEventListener('loadedmetadata', onMeta);
+      lastMove = Date.now();
+    }
+  }, 5000);
 
   video.addEventListener('ended', () => {
     if (cur < PARTS.length - 1) loadPart(cur + 1, true);
   });
-  video.addEventListener('error', () => { stage.classList.add('failed'); });
   $('prevBtn').addEventListener('click', () => loadPart(cur - 1, true));
   $('nextBtn').addEventListener('click', () => loadPart(cur + 1, true));
 
@@ -490,7 +564,7 @@ const TOTAL_DUR = 8629.74;
         '<div class="span">' + p.label + ' · 时长 ' + p.durLabel + '</div>' +
         '<div class="acts">' +
           '<button class="btn small" type="button" data-preview="' + i + '">▶ 预览</button>' +
-          '<a class="btn small primary" href="' + p.url + '" download="' + p.file + '">↓ 下载原画</a>' +
+          '<a class="btn small primary" data-gh="' + p.url + '" href="' + MIRRORS[0].p + p.url + '" download="' + p.file + '">↓ 下载原画</a>' +
         '</div>' +
       '</div>';
     clipGrid.appendChild(card);
