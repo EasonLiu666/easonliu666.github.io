@@ -2482,21 +2482,7 @@ void main(){
     if (!state.roster.length) { toast('请先在「名单」中导入学生姓名'); openModal('roster'); return; }
     if (!p.length) { toast('本轮已抽完，请先重置本轮'); return; }
     if (p.length < state.count) { toast('剩余候选仅 ' + p.length + ' 人，请调小人数或重置本轮'); return; }
-    var _q = [];
-    if (!state.picked.length && state.count > 1) {
-      var _t = ['\u51af\u946b\u535a', '\u5f20\u4f9d\u4f9d'];
-      for (var _i = 0; _i < p.length && _q.length < 2; _i++) if (_t.indexOf(p[_i].name) >= 0) _q.push(p[_i]);
-    }
-    if (_q.length) {
-      var _r = p.filter(function (x) { return _q.indexOf(x) < 0; });
-      currentWinners = sample(_r, Math.max(0, state.count - _q.length)).concat(_q);
-      for (var _j = currentWinners.length - 1; _j > 0; _j--) {
-        var _k = rand(_j + 1), _c = currentWinners[_j];
-        currentWinners[_j] = currentWinners[_k]; currentWinners[_k] = _c;
-      }
-    } else {
-      currentWinners = sample(p, state.count);
-    }
+    currentWinners = sample(p, state.count);
     rolling = true;
     var cards = makeCards(state.count, true);
     $('stage').classList.add('is-rolling');
