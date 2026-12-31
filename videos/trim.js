@@ -10,6 +10,16 @@
   var MAX_DUR = 300;            // 自定义片段最长 5 分钟
   var MAX_CHUNKS_KEPT = 3;      // 会话内缓存最近 3 个小段（约 70 MB）
 
+  // 剪取引擎资源（约 32 MB 的 ffmpeg-core.wasm）：优先国内 npm 镜像，失败回退到本站 Pages 上的副本
+  var WASM_SIZE = 32232419;
+  var CORE_JS_SOURCES = [
+    'https://registry.npmmirror.com/@ffmpeg/core/0.12.10/files/dist/umd/ffmpeg-core.js'
+  ];
+  var WASM_SOURCES = [
+    'https://registry.npmmirror.com/@ffmpeg/core/0.12.10/files/dist/umd/ffmpeg-core.wasm'
+  ];
+  var STALL_MS = 60000;         // 单个下载 60 秒没有任何新数据 → 判定停滞，换通道重试
+
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function hms(sec) {
     sec = Math.max(0, Math.round(sec));
@@ -21,7 +31,6 @@
     var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
     return pad(h) + '-' + pad(m) + '-' + pad(s);
   }
-  function mb(bytes) { return (bytes / 1048576).toFixed(1); }
 
   // "12:30" / "1:02:30" / "3720"（纯数字=秒） -> 秒；非法 -> NaN
   function parseTime(str) {
@@ -35,6 +44,68 @@
       v = v * 60 + parseInt(p[i], 10);
     }
     return v;
+  }
+
+  function withTimeout(promise, ms, msg) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var t = setTimeout(function () {
+        if (!done) { done = true; reject(new Error(msg || '超时')); }
+      }, ms);
+      promise.then(function (v) {
+        if (!done) { done = true; clearTimeout(t); resolve(v); }
+      }, function (e) {
+        if (!done) { done = true; clearTimeout(t); reject(e); }
+      });
+    });
+  }
+
+  // ---------- 流式下载（带进度 / 停滞看门狗） ----------
+  function downloadStream(url, expectSize, onProg, signal) {
+    return fetch(url, { signal: signal }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      var hdr = parseInt(res.headers.get('content-length') || '0', 10) || 0;
+      var total = expectSize || hdr;
+      if (!res.body || !res.body.getReader) {
+        return res.arrayBuffer().then(function (ab) {
+          onProg && onProg(ab.byteLength, total, 0);
+          return new Uint8Array(ab);
+        });
+      }
+      var reader = res.body.getReader();
+      var parts = [], loaded = 0, t0 = performance.now(), lastTick = 0;
+      var watchdog = null;
+      function arm() {
+        if (watchdog) clearTimeout(watchdog);
+        watchdog = setTimeout(function () { try { reader.cancel(); } catch (e) {} }, STALL_MS);
+      }
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) {
+            if (watchdog) clearTimeout(watchdog);
+            if (expectSize && loaded !== expectSize) throw new Error('下载中断（' + loaded + '/' + expectSize + '）');
+            if (!expectSize && hdr && loaded !== hdr) throw new Error('下载不完整');
+            var out = new Uint8Array(loaded), off = 0;
+            for (var i = 0; i < parts.length; i++) { out.set(parts[i], off); off += parts[i].length; }
+            return out;
+          }
+          arm();
+          parts.push(r.value);
+          loaded += r.value.length;
+          var now = performance.now();
+          if (onProg && (now - lastTick > 150)) {
+            lastTick = now;
+            onProg(loaded, total, loaded / Math.max(0.001, (now - t0) / 1000));
+          }
+          return pump();
+        }, function (err) {
+          if (watchdog) clearTimeout(watchdog);
+          throw err;
+        });
+      }
+      arm();
+      return pump();
+    });
   }
 
   // ---------- 引擎 ----------
@@ -53,22 +124,22 @@
     });
   }
 
-  // ffmpeg-core.wasm（约 32 MB）：优先国内 npm 镜像，失败再回退到本站 Pages 上的副本
-  var WASM_SIZE = 32232419;
-  function wasmSources() {
-    return [
-      'https://registry.npmmirror.com/@ffmpeg/core/0.12.10/files/dist/umd/ffmpeg-core.wasm',
-      new URL(FF_DIR + 'ffmpeg-core.wasm', location.href).href
-    ];
-  }
-
-  // 自己把 32 MB 的 ffmpeg-core.wasm 流式拉下来（带进度），再以 blob URL 交给 ffmpeg.wasm
   function ensureEngine(onProg) {
     if (!enginePromise) {
-      enginePromise = loadScript(FF_DIR + 'ffmpeg.js').then(function () {
-        var coreURL = new URL(FF_DIR + 'ffmpeg-core.js', location.href).href;
-        var p = wasmBytes ? Promise.resolve(wasmBytes) : (function () {
-          var srcs = wasmSources(), i = 0, lastErr = null;
+      enginePromise = (function () {
+        var libPromise = null;
+        function loadLib() {
+          if (!libPromise) {
+            libPromise = withTimeout(loadScript(FF_DIR + 'ffmpeg.js'), 20000, '加载剪取脚本超时').catch(function (e) {
+              libPromise = null; throw e;
+            });
+          }
+          return libPromise;
+        }
+        function getWasm() {
+          if (wasmBytes) return Promise.resolve(wasmBytes);
+          var srcs = WASM_SOURCES.concat([new URL(FF_DIR + 'ffmpeg-core.wasm', location.href).href]);
+          var i = 0, lastErr = null;
           function tryNext() {
             if (i >= srcs.length) return Promise.reject(lastErr || new Error('剪取引擎下载失败'));
             return downloadStream(srcs[i++], WASM_SIZE, function (loaded, total, speed) {
@@ -76,59 +147,30 @@
             }).catch(function (err) { lastErr = err; return tryNext(); });
           }
           return tryNext().then(function (b) { wasmBytes = b; return b; });
-        })();
-        return p.then(function (bytes) {
-          if (!wasmBlobUrl) wasmBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }));
+        }
+        function tryLoad(ci) {
+          var cores = CORE_JS_SOURCES.concat([new URL(FF_DIR + 'ffmpeg-core.js', location.href).href]);
+          if (ci >= cores.length) return Promise.reject(new Error('剪取引擎初始化失败'));
           var ff = new window.FFmpegWASM.FFmpeg();
           ff.on('log', function (e) {
             if (e && e.message) { lastLogs.push(e.message); if (lastLogs.length > 20) lastLogs.shift(); }
           });
-          return ff.load({ coreURL: coreURL, wasmURL: wasmBlobUrl }).then(function () { return ff; });
+          return withTimeout(ff.load({ coreURL: cores[ci], wasmURL: wasmBlobUrl }), 25000, '引擎初始化超时')
+            .then(function () { return ff; })
+            .catch(function () { try { ff.terminate(); } catch (x) {} return tryLoad(ci + 1); });
+        }
+        return loadLib().then(getWasm).then(function (bytes) {
+          if (!wasmBlobUrl) wasmBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }));
+          return tryLoad(0);
         });
-      });
+      })();
       enginePromise.catch(function () { enginePromise = null; });
     }
     return enginePromise;
   }
 
-  // ---------- 下载（带进度、多通道重试、会话缓存） ----------
+  // ---------- 原片小段下载（多通道重试 + 会话缓存） ----------
   var memCache = {}, memOrder = [];
-
-  function downloadStream(url, expectSize, onProg, signal) {
-    return fetch(url, { signal: signal }).then(function (res) {
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      var hdr = parseInt(res.headers.get('content-length') || '0', 10) || 0;
-      var total = expectSize || hdr;
-      if (!res.body || !res.body.getReader) {
-        return res.arrayBuffer().then(function (ab) {
-          onProg && onProg(ab.byteLength, ab.byteLength, 0);
-          return new Uint8Array(ab);
-        });
-      }
-      var reader = res.body.getReader();
-      var parts = [], loaded = 0, t0 = performance.now(), lastTick = 0;
-      function pump() {
-        return reader.read().then(function (r) {
-          if (r.done) {
-            if (expectSize && loaded !== expectSize) throw new Error('下载不完整');
-            if (!expectSize && hdr && loaded !== hdr) throw new Error('下载不完整');
-            var out = new Uint8Array(loaded), off = 0;
-            for (var i = 0; i < parts.length; i++) { out.set(parts[i], off); off += parts[i].length; }
-            return out;
-          }
-          parts.push(r.value);
-          loaded += r.value.length;
-          var now = performance.now();
-          if (onProg && (now - lastTick > 150)) {
-            lastTick = now;
-            onProg(loaded, total, loaded / Math.max(0.001, (now - t0) / 1000));
-          }
-          return pump();
-        });
-      }
-      return pump();
-    });
-  }
 
   function downloadChunk(c, opts, onProg) {
     if (opts.urlFor) return downloadStream(opts.urlFor(c), c.size, onProg, opts.signal);
