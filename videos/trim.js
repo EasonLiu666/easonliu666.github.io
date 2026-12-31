@@ -53,15 +53,30 @@
     });
   }
 
+  // ffmpeg-core.wasm（约 32 MB）：优先国内 npm 镜像，失败再回退到本站 Pages 上的副本
+  var WASM_SIZE = 32232419;
+  function wasmSources() {
+    return [
+      'https://registry.npmmirror.com/@ffmpeg/core/0.12.10/files/dist/umd/ffmpeg-core.wasm',
+      new URL(FF_DIR + 'ffmpeg-core.wasm', location.href).href
+    ];
+  }
+
   // 自己把 32 MB 的 ffmpeg-core.wasm 流式拉下来（带进度），再以 blob URL 交给 ffmpeg.wasm
   function ensureEngine(onProg) {
     if (!enginePromise) {
       enginePromise = loadScript(FF_DIR + 'ffmpeg.js').then(function () {
         var coreURL = new URL(FF_DIR + 'ffmpeg-core.js', location.href).href;
-        var wasmURL = new URL(FF_DIR + 'ffmpeg-core.wasm', location.href).href;
-        var p = wasmBytes ? Promise.resolve(wasmBytes) : downloadStream(wasmURL, 0, function (loaded, total, speed) {
-          try { onProg && onProg(loaded, total, speed); } catch (e) {}
-        }).then(function (b) { wasmBytes = b; return b; });
+        var p = wasmBytes ? Promise.resolve(wasmBytes) : (function () {
+          var srcs = wasmSources(), i = 0, lastErr = null;
+          function tryNext() {
+            if (i >= srcs.length) return Promise.reject(lastErr || new Error('剪取引擎下载失败'));
+            return downloadStream(srcs[i++], WASM_SIZE, function (loaded, total, speed) {
+              try { onProg && onProg(loaded, total, speed); } catch (e) {}
+            }).catch(function (err) { lastErr = err; return tryNext(); });
+          }
+          return tryNext().then(function (b) { wasmBytes = b; return b; });
+        })();
         return p.then(function (bytes) {
           if (!wasmBlobUrl) wasmBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }));
           var ff = new window.FFmpegWASM.FFmpeg();
@@ -82,7 +97,8 @@
   function downloadStream(url, expectSize, onProg, signal) {
     return fetch(url, { signal: signal }).then(function (res) {
       if (!res.ok) throw new Error('HTTP ' + res.status);
-      var total = parseInt(res.headers.get('content-length') || '0', 10) || expectSize || 0;
+      var hdr = parseInt(res.headers.get('content-length') || '0', 10) || 0;
+      var total = expectSize || hdr;
       if (!res.body || !res.body.getReader) {
         return res.arrayBuffer().then(function (ab) {
           onProg && onProg(ab.byteLength, ab.byteLength, 0);
@@ -95,7 +111,7 @@
         return reader.read().then(function (r) {
           if (r.done) {
             if (expectSize && loaded !== expectSize) throw new Error('下载不完整');
-            if (total && loaded !== total) throw new Error('下载不完整');
+            if (!expectSize && hdr && loaded !== hdr) throw new Error('下载不完整');
             var out = new Uint8Array(loaded), off = 0;
             for (var i = 0; i < parts.length; i++) { out.set(parts[i], off); off += parts[i].length; }
             return out;
