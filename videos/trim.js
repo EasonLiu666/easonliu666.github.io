@@ -5,7 +5,7 @@
   'use strict';
 
   var REL_BASE = 'https://github.com/EasonLiu666/easonliu666.github.io/releases/download/clips-2027/';
-  var PROXIES = ['https://gh-proxy.org/', 'https://gh-proxy.com/'];
+  var PROXIES = ['https://gh-proxy.org/', 'https://ghproxy.monkeyray.net/', 'https://gh-proxy.com/'];
   var FF_DIR = 'ffmpeg/';
   var MAX_DUR = 300;            // 自定义片段最长 5 分钟
   var MAX_CHUNKS_KEPT = 3;      // 会话内缓存最近 3 个小段（约 70 MB）
