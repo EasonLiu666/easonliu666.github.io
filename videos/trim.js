@@ -108,34 +108,63 @@
     });
   }
 
-  // ---------- 引擎 ----------
+  // ---------- 引擎（内嵌 @ffmpeg/ffmpeg 0.12.15 的 worker 源码，直接从 blob URL 起 Worker） ----------
+  var WORKER_SRC = "!function(e,t){\"object\"==typeof exports&&\"object\"==typeof module?module.exports=t():\"function\"==typeof define&&define.amd?define([],t):\"object\"==typeof exports?exports.FFmpegWASM=t():e.FFmpegWASM=t()}(self,(()=>(()=>{var e={454:e=>{function t(e){return Promise.resolve().then((()=>{var t=new Error(\"Cannot find module '\"+e+\"'\");throw t.code=\"MODULE_NOT_FOUND\",t}))}t.keys=()=>[],t.resolve=t,t.id=454,e.exports=t}},t={};function r(o){var s=t[o];if(void 0!==s)return s.exports;var a=t[o]={exports:{}};return e[o](a,a.exports,r),a.exports}return r.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),(()=>{\"use strict\";const e=\"https://unpkg.com/@ffmpeg/core@0.12.9/dist/umd/ffmpeg-core.js\";var t;!function(e){e.LOAD=\"LOAD\",e.EXEC=\"EXEC\",e.FFPROBE=\"FFPROBE\",e.WRITE_FILE=\"WRITE_FILE\",e.READ_FILE=\"READ_FILE\",e.DELETE_FILE=\"DELETE_FILE\",e.RENAME=\"RENAME\",e.CREATE_DIR=\"CREATE_DIR\",e.LIST_DIR=\"LIST_DIR\",e.DELETE_DIR=\"DELETE_DIR\",e.ERROR=\"ERROR\",e.DOWNLOAD=\"DOWNLOAD\",e.PROGRESS=\"PROGRESS\",e.LOG=\"LOG\",e.MOUNT=\"MOUNT\",e.UNMOUNT=\"UNMOUNT\"}(t||(t={}));const o=new Error(\"unknown message type\"),s=new Error(\"ffmpeg is not loaded, call `await ffmpeg.load()` first\"),a=(new Error(\"called FFmpeg.terminate()\"),new Error(\"failed to import ffmpeg-core.js\"));let n;self.onmessage=async({data:{id:E,type:c,data:i}})=>{const p=[];let f;try{if(c!==t.LOAD&&!n)throw s;switch(c){case t.LOAD:f=await(async({coreURL:o,wasmURL:s,workerURL:E})=>{const c=!n;try{o||(o=e),importScripts(o)}catch{if(o&&o!==e||(o=e.replace(\"/umd/\",\"/esm/\")),self.createFFmpegCore=(await r(454)(o)).default,!self.createFFmpegCore)throw a}const i=o,p=s||o.replace(/.js$/g,\".wasm\"),f=E||o.replace(/.js$/g,\".worker.js\");return n=await self.createFFmpegCore({mainScriptUrlOrBlob:`${i}#${btoa(JSON.stringify({wasmURL:p,workerURL:f}))}`}),n.setLogger((e=>self.postMessage({type:t.LOG,data:e}))),n.setProgress((e=>self.postMessage({type:t.PROGRESS,data:e}))),c})(i);break;case t.EXEC:f=(({args:e,timeout:t=-1})=>{n.setTimeout(t),n.exec(...e);const r=n.ret;return n.reset(),r})(i);break;case t.FFPROBE:f=(({args:e,timeout:t=-1})=>{n.setTimeout(t),n.ffprobe(...e);const r=n.ret;return n.reset(),r})(i);break;case t.WRITE_FILE:f=(({path:e,data:t})=>(n.FS.writeFile(e,t),!0))(i);break;case t.READ_FILE:f=(({path:e,encoding:t})=>n.FS.readFile(e,{encoding:t}))(i);break;case t.DELETE_FILE:f=(({path:e})=>(n.FS.unlink(e),!0))(i);break;case t.RENAME:f=(({oldPath:e,newPath:t})=>(n.FS.rename(e,t),!0))(i);break;case t.CREATE_DIR:f=(({path:e})=>(n.FS.mkdir(e),!0))(i);break;case t.LIST_DIR:f=(({path:e})=>{const t=n.FS.readdir(e),r=[];for(const o of t){const t=n.FS.stat(`${e}/${o}`),s=n.FS.isDir(t.mode);r.push({name:o,isDir:s})}return r})(i);break;case t.DELETE_DIR:f=(({path:e})=>(n.FS.rmdir(e),!0))(i);break;case t.MOUNT:f=(({fsType:e,options:t,mountPoint:r})=>{const o=e,s=n.FS.filesystems[o];return!!s&&(n.FS.mount(s,t,r),!0)})(i);break;case t.UNMOUNT:f=(({mountPoint:e})=>(n.FS.unmount(e),!0))(i);break;default:throw o}}catch(e){return void self.postMessage({id:E,type:t.ERROR,data:e.toString()})}f instanceof Uint8Array&&p.push(f.buffer),self.postMessage({id:E,type:c,data:f},p)}})(),{}})()));";
+
+  function MiniFFmpeg() {
+    this.worker = null;
+    this.seq = 1;
+    this.pending = {};
+    this.logs = [];
+  }
+  MiniFFmpeg.prototype._dispatch = function (m) {
+    if (!m) return;
+    if (m.type === 'LOG') {
+      var msg = m.data && m.data.message;
+      if (msg) { this.logs.push(msg); if (this.logs.length > 20) this.logs.shift(); }
+      return;
+    }
+    var p = this.pending[m.id];
+    if (!p) return;
+    delete this.pending[m.id];
+    if (m.type === 'ERROR') p.reject(new Error(String(m.data))); else p.resolve(m.data);
+  };
+  MiniFFmpeg.prototype._call = function (type, data) {
+    var self = this;
+    return new Promise(function (resolve, reject) {
+      if (!self.worker) { reject(new Error('剪取线程未启动')); return; }
+      var id = self.seq++;
+      self.pending[id] = { resolve: resolve, reject: reject };
+      self.worker.postMessage({ id: id, type: type, data: data });
+    });
+  };
+  MiniFFmpeg.prototype.load = function (coreURL, wasmURL) {
+    var self = this;
+    var url = URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' }));
+    this.worker = new Worker(url);
+    this.worker.onmessage = function (ev) { self._dispatch(ev.data); };
+    this.worker.onerror = function () {
+      var ks = Object.keys(self.pending);
+      for (var i = 0; i < ks.length; i++) { try { self.pending[ks[i]].reject(new Error('剪取线程异常')); } catch (e) {} delete self.pending[ks[i]]; }
+    };
+    return this._call('LOAD', { coreURL: coreURL, wasmURL: wasmURL });
+  };
+  MiniFFmpeg.prototype.exec = function (args) { return this._call('EXEC', { args: args, timeout: -1 }); };
+  MiniFFmpeg.prototype.writeFile = function (path, data) { return this._call('WRITE_FILE', { path: path, data: data }); };
+  MiniFFmpeg.prototype.readFile = function (path) { return this._call('READ_FILE', { path: path }); };
+  MiniFFmpeg.prototype.deleteFile = function (path) { return this._call('DELETE_FILE', { path: path }); };
+  MiniFFmpeg.prototype.terminate = function () {
+    if (this.worker) { try { this.worker.terminate(); } catch (e) {} this.worker = null; }
+    var ks = Object.keys(this.pending);
+    for (var i = 0; i < ks.length; i++) { try { this.pending[ks[i]].reject(new Error('已终止')); } catch (e) {} delete this.pending[ks[i]]; }
+  };
+
   var enginePromise = null;
   var wasmBytes = null, wasmBlobUrl = null;
-  var lastLogs = [];
-
-  function loadScript(src) {
-    return new Promise(function (resolve, reject) {
-      var s = document.createElement('script');
-      s.src = src;
-      s.async = true;
-      s.onload = function () { resolve(); };
-      s.onerror = function () { reject(new Error('加载剪取脚本失败')); };
-      document.head.appendChild(s);
-    });
-  }
 
   function ensureEngine(onProg) {
     if (!enginePromise) {
       enginePromise = (function () {
-        var libPromise = null;
-        function loadLib() {
-          if (!libPromise) {
-            libPromise = withTimeout(loadScript(FF_DIR + 'ffmpeg.js'), 20000, '加载剪取脚本超时').catch(function (e) {
-              libPromise = null; throw e;
-            });
-          }
-          return libPromise;
-        }
         function getWasm() {
           if (wasmBytes) return Promise.resolve(wasmBytes);
           var srcs = WASM_SOURCES.concat([new URL(FF_DIR + 'ffmpeg-core.wasm', location.href).href]);
@@ -151,15 +180,12 @@
         function tryLoad(ci) {
           var cores = CORE_JS_SOURCES.concat([new URL(FF_DIR + 'ffmpeg-core.js', location.href).href]);
           if (ci >= cores.length) return Promise.reject(new Error('剪取引擎初始化失败'));
-          var ff = new window.FFmpegWASM.FFmpeg();
-          ff.on('log', function (e) {
-            if (e && e.message) { lastLogs.push(e.message); if (lastLogs.length > 20) lastLogs.shift(); }
-          });
-          return withTimeout(ff.load({ coreURL: cores[ci], wasmURL: wasmBlobUrl }), 25000, '引擎初始化超时')
+          var ff = new MiniFFmpeg();
+          return withTimeout(ff.load(cores[ci], wasmBlobUrl), 25000, '引擎初始化超时')
             .then(function () { return ff; })
-            .catch(function () { try { ff.terminate(); } catch (x) {} return tryLoad(ci + 1); });
+            .catch(function () { ff.terminate(); return tryLoad(ci + 1); });
         }
-        return loadLib().then(getWasm).then(function (bytes) {
+        return getWasm().then(function (bytes) {
           if (!wasmBlobUrl) wasmBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }));
           return tryLoad(0);
         });
@@ -264,12 +290,12 @@
       });
       return ff.writeFile('list.txt', lines.join('\n') + '\n');
     }).then(function () {
-      lastLogs = [];
+      ff.logs = [];
       return ff.exec(['-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0',
         '-i', 'list.txt', '-c', 'copy', '-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', 'out.mp4']);
     }).then(function (code) {
       if (typeof code === 'number' && code !== 0) {
-        throw new Error('ffmpeg 剪取失败' + (lastLogs.length ? '：' + lastLogs[lastLogs.length - 1] : '（' + code + '）'));
+        throw new Error('ffmpeg 剪取失败' + (ff.logs.length ? '：' + ff.logs[ff.logs.length - 1] : '（' + code + '）'));
       }
       return ff.readFile('out.mp4');
     }).then(function (out) {
